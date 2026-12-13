@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -26,6 +27,7 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private var shown = false
+    private var loadedAt = 0L
     private var fellBack = false
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
@@ -43,6 +45,7 @@ class MainActivity : Activity() {
         web.setBackgroundColor(0xFF0D1117.toInt())
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
+        web.settings.cacheMode = WebSettings.LOAD_NO_CACHE      // 開くたびに新しい画面を取る（読めなければ控え）
         web.addJavascriptInterface(Bridge(), "RojoA")
         web.webViewClient = object : WebViewClient() {
             override fun onReceivedError(v: WebView, req: WebResourceRequest, err: WebResourceError) { if (req.isForMainFrame) fallback() }
@@ -59,6 +62,8 @@ class MainActivity : Activity() {
             Policy.seed(this, s)            // 入っているアプリを棚に振り分ける（はじめて見たものだけ）
             Lock.reconcile(this, s)
         }
+        Signal.start(this)
+        loadedAt = System.currentTimeMillis()
         web.loadUrl(REMOTE + "?v=" + Updater.localVersion(this))
         Handler(Looper.getMainLooper()).postDelayed({ if (!shown) fallback() }, 6000)
         Shizuku.addRequestPermissionResultListener(permListener)
@@ -77,7 +82,8 @@ class MainActivity : Activity() {
         Lock.tickAsync(this)
         Updater.maybe(this, 5 * 60_000L)
         Lock.exec.execute { Revive.ensureGuard(this) }
-        js("window.refresh && refresh()")
+        if (Signal.uiStamp > loadedAt && !fellBack) { loadedAt = System.currentTimeMillis(); web.reload() }   // 画面を読み直す合図が来ていた
+        else js("window.refresh && refresh()")
     }
 
     override fun onDestroy() {

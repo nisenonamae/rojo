@@ -36,3 +36,7 @@ jobs:
             rojo.apk
             version.txt
           make_latest: true
+      - name: Signal
+        run: |
+          sleep 20
+          curl -s -d apk https://ntfy.sh/rojo-231d2d30e49a

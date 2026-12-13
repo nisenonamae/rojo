@@ -16,6 +16,7 @@ const DEVS = ['mac', 'cb', 'phone'];
 const REPO = 'nisenonamae/notion-daily';
 const SETTINGS_PATH = 'rojo/settings.json';
 const CONN_ORIGIN = 'https://nisenonamae.github.io';
+const SIGNAL = 'https://ntfy.sh/rojo-231d2d30e49a';   // 更新の合図（中身は合図の名前だけ。誰が送っても「取りに行く」以上のことは起きない）
 
 // ---- はじめの棚（あとで自由に変えられる）----
 // levels: [ふだん, ふつうの籠城, 強い籠城]  1=開く 2=10秒待ち 0=閉じる
@@ -461,6 +462,7 @@ async function syncNow() {
       for (const k of SYNC_KEYS) data[k] = s[k];
       const p = await gh(token, 'PUT', { message: '籠城の設定', content: b64enc(JSON.stringify(data, null, 1)), sha });
       if (!p.ok) throw new Error('GitHub ' + p.status);
+      signal('sync');                              // ほかの端末にすぐ知らせる
     }
     await chrome.storage.local.set({ sync: { ...s.sync, ok: true, err: '', lastPull: Date.now() } });
   } catch (e) {
@@ -469,6 +471,32 @@ async function syncNow() {
     syncing = false;
   }
 }
+
+// ---- 合図（Claude やほかの端末から「今すぐ更新して」）----
+// pull = 本体（Mac は git pull が届いたら読み込み直す） / ui = 画面を読み直す / sync = 設定を取りに行く / all = 全部
+let ws = null, wsPing = null;
+function listen() {
+  if (ws && ws.readyState <= 1) return;
+  try {
+    ws = new WebSocket(SIGNAL.replace('https://', 'wss://') + '/ws');
+    ws.onopen = () => { clearInterval(wsPing); wsPing = setInterval(() => { try { ws.send('{}'); } catch (e) {} }, 20000); };
+    ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.event === 'message') onSignal(String(d.message || '').trim()); } catch (err) {} };
+    ws.onclose = () => { clearInterval(wsPing); ws = null; };
+  } catch (e) { ws = null; }
+}
+async function onSignal(msg) {
+  if (msg === 'sync' || msg === 'all') await syncNow();
+  if (msg === 'ui' || msg === 'all') await reloadScreens();
+  if (msg === 'pull' || msg === 'all') {
+    for (let i = 0; i < 24; i++) { await sleep(5000); await selfUpdate(); }   // Mac の見張り役が git pull したら読み込み直す
+  }
+}
+async function reloadScreens() {
+  for (const t of await chrome.tabs.query({})) {
+    if ((t.url || '').startsWith(LAUNCHER)) chrome.tabs.reload(t.id).catch(() => {});
+  }
+}
+const signal = msg => fetch(SIGNAL, { method: 'POST', body: msg }).catch(() => {});
 
 async function changed(patch) {
   const s = await getState();
@@ -679,6 +707,7 @@ async function selfUpdate() {
 }
 
 chrome.alarms.onAlarm.addListener(async a => {
+  listen();
   await evaluate();
   if (a.name === 'tick') {
     await checkPlans();
@@ -689,8 +718,10 @@ chrome.alarms.onAlarm.addListener(async a => {
 });
 
 function boot() {
+  listen();
   chrome.alarms.create('tick', { periodInMinutes: 1 });
   evaluate().then(checkPlans).then(selfUpdate);
 }
+listen();
 chrome.runtime.onStartup.addListener(boot);
 chrome.runtime.onInstalled.addListener(boot);

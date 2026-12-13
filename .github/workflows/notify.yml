@@ -1,0 +1,26 @@
+name: Notify
+
+# push したら、3台に「今すぐ更新して」と合図を送る。Claude からも手で送れる（workflow_dispatch）
+on:
+  push:
+    branches: [main]
+    paths: ['extension/**', 'tools/**']
+  workflow_dispatch:
+    inputs:
+      message:
+        description: 'pull / ui / sync / apk / all'
+        default: all
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Signal
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            curl -s -d "${{ github.event.inputs.message }}" https://ntfy.sh/rojo-231d2d30e49a
+          else
+            curl -s -d pull https://ntfy.sh/rojo-231d2d30e49a
+            sleep 90   # GitHub Pages に新しい画面が出てから
+            curl -s -d ui https://ntfy.sh/rojo-231d2d30e49a
+          fi

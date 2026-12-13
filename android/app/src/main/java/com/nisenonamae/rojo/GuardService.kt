@@ -55,6 +55,7 @@ class GuardService : AccessibilityService() {
         store = Store(this)
         running = true
         handler.post(loop)
+        Signal.start(this)
     }
 
     override fun onDestroy() {

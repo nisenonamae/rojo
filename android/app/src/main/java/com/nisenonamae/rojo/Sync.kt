@@ -59,6 +59,7 @@ object Sync {
                 if (sha != null) body.put("sha", sha)
                 val (pc, _) = req(token, "PUT", body.toString())
                 if (pc >= 300) throw Exception("GitHub $pc")
+                Signal.send("sync")                // ほかの端末にすぐ知らせる
             }
             s.syncOk = 1; s.syncErr = ""
         } catch (e: Exception) {

@@ -37,4 +37,9 @@ chrome.windows.onRemoved.addListener(ping);
 chrome.tabs.onUpdated.addListener((id, info) => { if (info.title) ping(); });
 window.addEventListener('focus', ping);
 
-ui.src = REMOTE + '?' + q.toString();
+// 開くたびに画面のファイルを取り直す（GitHub Pages の古い控えを使わない）
+const base = REMOTE.replace(/[^/]+$/, '');
+Promise.race([
+  Promise.all(['app.html', 'app.js', 'icons.js'].map(f => fetch(base + f, { cache: 'reload' }).catch(() => {}))),
+  new Promise(r => setTimeout(r, 1500))
+]).then(() => { ui.src = REMOTE + '?' + q.toString(); });
