@@ -124,8 +124,20 @@ async function endLock() {
 }
 
 // ---- 集中窓 ----
-function openPopup(url) {
-  return chrome.windows.create({ url, type: 'popup', state: 'maximized', focused: true });
+// 集中窓を開く。Mac では state:'maximized' だと窓が見えない場所にできることがあるので、
+// 大きさを数字で指定し、開いたあとで手前に出す
+async function openPopup(url) {
+  let size = {};
+  try {
+    const cur = await chrome.windows.getLastFocused();
+    if (cur && cur.width && cur.height) {
+      size = { left: cur.left ?? 0, top: cur.top ?? 0, width: Math.max(cur.width, 900), height: Math.max(cur.height, 700) };
+    }
+  } catch (e) {}
+  if (!size.width) size = { left: 60, top: 40, width: 1200, height: 820 };
+  const w = await chrome.windows.create({ url, type: 'popup', focused: true, ...size });
+  try { await chrome.windows.update(w.id, { focused: true, drawAttention: true }); } catch (e) {}
+  return w;
 }
 
 const isBlankish = url => !url || url === 'about:blank' ||
