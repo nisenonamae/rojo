@@ -201,7 +201,8 @@ object Lock {
         settleReward(s)
         checkPlans(ctx, s)
         if (s.pending || System.currentTimeMillis() - s.lastResuspend > RESUSPEND_EVERY) reconcile(ctx, s)
-        if (s.token.isNotEmpty() && System.currentTimeMillis() - s.lastPull > 3 * 60_000) Sync.later(ctx)
+        // ふだんは3分ごと。失敗していたら毎回やり直す
+        if (s.token.isNotEmpty() && (s.syncOk == 0 || System.currentTimeMillis() - s.lastPull > 3 * 60_000)) Sync.later(ctx)
     }
 
     fun tickAsync(ctx: Context) = exec.execute { try { tick(ctx.applicationContext) } catch (_: Throwable) {} }

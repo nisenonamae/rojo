@@ -25,7 +25,10 @@ object Api {
 
     /** 設定を変えたら、止め直して GitHub に送る */
     private fun changed(ctx: Context, s: Store, o: JSONObject) {
-        o.put("updatedAt", maxOf(Lock.now(s), o.optLong("updatedAt") + 1))
+        val old = s.settings
+        val now = maxOf(Lock.now(s), old.optLong("updatedAt") + 1)
+        o.put("stamps", Merge.stampChanges(old, o, now))     // どの項目をいつ変えたか
+        o.put("updatedAt", now)
         s.settings = o
         Lock.reconcile(ctx, s)
         Sync.later(ctx)

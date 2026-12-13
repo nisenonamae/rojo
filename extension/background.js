@@ -4,7 +4,7 @@
 // ・閉じるのは Chrome 本体のルール（declarativeNetRequest）なので、この拡張機能を止めてもルールは残る
 // ・設定は GitHub（notion-daily の rojo/settings.json）で3台に配る。トークンはこの端末の中だけに置く
 
-importScripts('rules.js');   // 予定と籠城の長さの決まり（画面・スマホと共通）
+importScripts('rules.js', 'merge.js');   // 予定と籠城の長さの決まり（画面・スマホと共通）
 const LAUNCHER = chrome.runtime.getURL('shell.html');
 const WAIT_PAGE = chrome.runtime.getURL('wait.html');
 const MAX_LOCK_MIN = LOCK_MAX_MIN;      // 打ち間違いで閉じ込められないための上限（24時間）          // 打ち間違いで閉じ込められないための上限
@@ -47,7 +47,7 @@ const DEFAULT_SETS = [
 const DEFAULTS = {
   lockStart: 0, lockUntil: 0, strength: 1, clockOffset: 0,
   shelves: null, exceptions: [], sets: DEFAULT_SETS, plans: [],
-  updatedAt: 0,
+  updatedAt: 0, stamps: {},
   lockSnap: null,
   passes: {},
   reward: { bal: 0, on: false, at: 0 },
@@ -428,7 +428,8 @@ async function checkPlans() {
 // ---- 設定の同期（GitHub）----
 const b64enc = str => btoa(unescape(encodeURIComponent(str)));
 const b64dec = str => decodeURIComponent(escape(atob(String(str).replace(/\n/g, ''))));
-const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'updatedAt'];
+const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'stamps', 'updatedAt'];
+const pickSettings = s => ({ shelves: s.shelves, exceptions: s.exceptions || [], sets: s.sets || [], plans: s.plans || [], stamps: s.stamps || {}, updatedAt: s.updatedAt || 0 });
 
 async function gh(token, method, body, path) {
   const r = await fetch(`https://api.github.com/repos/${REPO}/contents/${path || SETTINGS_PATH}`, {
@@ -461,7 +462,7 @@ async function enforceTabs() {
 // スマホに入っているアプリの一覧（スマホが GitHub に置く）。PC からもスマホのアプリを棚に入れられるように
 async function pullPhoneApps(token, force) {
   const s = await getState();
-  if (!force && Date.now() - (s.appsPull || 0) < 10 * 60e3) return;
+  if (!force && (s.phoneApps || []).length && Date.now() - (s.appsPull || 0) < 5 * 60e3) return;
   try {
     const r = await gh(token, 'GET', null, 'rojo/phone-apps.json');
     if (r.status === 200) {
@@ -496,20 +497,18 @@ async function syncOnce(force) {
       throw new Error('GitHub ' + r.status);
     }
     // 取ってくる間に変わったかもしれないので、比べるのは「今の」設定と
+    // 項目ごとに比べて、新しいほうを残す（2台で別々に変えても両方残る）
     let pushData = null;
     await serial(async () => {
-      const cur = await getState();
-      if (remote && (remote.updatedAt || 0) > (cur.updatedAt || 0)) {
-        const take = {};
-        for (const k of SYNC_KEYS) if (remote[k] !== undefined) take[k] = remote[k];
-        await chrome.storage.local.set(take);
+      const cur = pickSettings(await getState());
+      const merged = remote && remote.shelves ? mergeSettings(cur, remote) : cur;
+      if (!sameSettings(merged, cur)) {
+        await chrome.storage.local.set(merged);
         await applyRules();
         await enforceTabs();
         notifyUI();
-      } else if (!remote || (cur.updatedAt || 0) > (remote.updatedAt || 0)) {
-        pushData = {};
-        for (const k of SYNC_KEYS) pushData[k] = cur[k];
       }
+      if (!remote || !remote.shelves || !sameSettings(merged, remote)) pushData = merged;
     });
     if (pushData) {
       const p = await gh(token, 'PUT', { message: '籠城の設定', content: b64enc(JSON.stringify(pushData, null, 1)), sha });
@@ -553,7 +552,10 @@ const signal = msg => fetch(SIGNAL, { method: 'POST', body: msg }).catch(() => {
 
 async function changed(patch) {
   const s = await getState();
-  await chrome.storage.local.set({ ...patch, updatedAt: Math.max(nowOf(s), (s.updatedAt || 0) + 1) });
+  const old = pickSettings(s);
+  const now = Math.max(nowOf(s), (s.updatedAt || 0) + 1);
+  const stamps = stampChanges(old, { ...old, ...patch }, now);      // どの項目をいつ変えたか
+  await chrome.storage.local.set({ ...patch, stamps, updatedAt: now });
   await applyRules();
   await enforceTabs();
   clearTimeout(pushTimer);
@@ -735,7 +737,7 @@ async function handle(m, sender, later) {
         later(() => syncNow(true));
         break;
       case 'apps':
-        if (s.sync.token) later(() => pullPhoneApps(s.sync.token, false));
+        if (s.sync.token) later(() => pullPhoneApps(s.sync.token, Date.now() - (s.appsPull || 0) > 60e3));
         else return { apps: [] };
         break;
       case 'restoreParked':
@@ -784,7 +786,8 @@ chrome.alarms.onAlarm.addListener(async a => {
   if (a.name === 'tick') {
     await serial(() => checkPlans());
     const s = await getState();
-    if (s.sync.token && Date.now() - (s.sync.lastPull || 0) > 3 * 60e3) await syncNow();
+    // ふだんは3分ごと。失敗していたら毎分やり直す
+    if (s.sync.token && (s.sync.ok === false || Date.now() - (s.sync.lastPull || 0) > 3 * 60e3)) await syncNow();
     selfUpdate();
   }
 });

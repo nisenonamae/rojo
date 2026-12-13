@@ -130,7 +130,9 @@ object Policy {
     fun seed(ctx: Context, s: Store): Boolean {
         val pm = ctx.packageManager
         val installed = Lock.launcherApps(ctx)
-        val o = s.settings
+        if (s.seedVersion < 2) { s.seeded = emptySet(); s.seedVersion = 2 }   // 前の同期で消えた振り分けを、一度だけやり直す
+        val before = s.settings
+        val o = JSONObject(before.toString())
         val all = shelves(o)
         val inShelf = all.flatMap { sites(it) }.toSet()
         val seeded = s.seeded.toMutableSet()
@@ -155,7 +157,9 @@ object Policy {
         }
         s.seeded = seeded
         if (changed) {
-            o.put("updatedAt", maxOf(Lock.now(s), o.optLong("updatedAt") + 1))
+            val now = maxOf(Lock.now(s), o.optLong("updatedAt") + 1)
+            o.put("stamps", Merge.stampChanges(before, o, now))
+            o.put("updatedAt", now)
             s.settings = o
         }
         return changed

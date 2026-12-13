@@ -67,6 +67,8 @@ class Store(ctx: Context) {
         get() = p.getStringSet("seeded", emptySet())!!.toSet()
         set(v) { p.edit().putStringSet("seeded", v.toSet()).commit() }
 
+    var seedVersion: Int get() = p.getInt("seedVersion", 0); set(v) { p.edit().putInt("seedVersion", v).commit() }
+
     /** 0.2 までの設定（引き継ぎ用） */
     val oldBlockedApps: Set<String> get() = p.getStringSet("blockedApps", emptySet())!!.toSet()
     val oldBlocklist: List<String>

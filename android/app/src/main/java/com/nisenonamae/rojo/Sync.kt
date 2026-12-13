@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 object Sync {
     private const val API = "https://api.github.com/repos/nisenonamae/notion-daily/contents/rojo/settings.json"
     private const val APPS_API = "https://api.github.com/repos/nisenonamae/notion-daily/contents/rojo/phone-apps.json"
-    private val KEYS = listOf("shelves", "exceptions", "sets", "plans", "updatedAt")
+    private val KEYS = listOf("shelves", "exceptions", "sets", "plans", "stamps", "updatedAt")
 
     private fun req(token: String, method: String, body: String? = null, url: String = API): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -73,19 +73,19 @@ object Sync {
                     remote = try { JSONObject(String(Base64.decode(j.optString("content"), Base64.DEFAULT))) } catch (e: Exception) { null }
                 } else if (code != 404) throw Exception("GitHub $code")
                 // 取ってくる間に変わったかもしれないので、比べるのは「今の」設定と（画面の操作と同時に書かない）
+                // 項目ごとに比べて、新しいほうを残す（2台で別々に変えても両方残る）
                 var push: JSONObject? = null
                 synchronized(Store.LOCK) {
                     val local = s.settings
-                    if (remote != null && remote.optLong("updatedAt") > local.optLong("updatedAt")) {
-                        val take = JSONObject()
-                        for (k in KEYS) if (remote.has(k)) take.put(k, remote.get(k)) else if (local.has(k)) take.put(k, local.get(k))
-                        s.settings = take
-                        Policy.seed(ctx, s)                 // 入っているアプリを、まだ入れていない棚に足す
+                    val merged = Merge.merge(local, remote)
+                    if (!Merge.same(merged, local)) {
+                        s.settings = merged
                         Lock.reconcile(ctx, s)
                         Api.notifyChanged()
                     }
+                    if (Policy.seed(ctx, s)) Api.notifyChanged()      // 入っているアプリを、まだ入れていない棚に足す
                     val cur = s.settings
-                    if (remote == null || cur.optLong("updatedAt") > remote.optLong("updatedAt")) {
+                    if (remote == null || !remote.has("shelves") || !Merge.same(cur, remote)) {
                         push = JSONObject().also { d -> for (k in KEYS) if (cur.has(k)) d.put(k, cur.get(k)) }
                     }
                 }
