@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>籠城</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0d1117;
+    --wall: #161c26;
+    --wall2: #1d2532;
+    --line: #2a3445;
+    --text: #e8e4da;
+    --dim: #8a93a3;
+    --gold: #e0a83e;
+    --gold2: #f3cf7a;
+    --red: #e06a5a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background:
+      radial-gradient(ellipse at 50% -10%, rgba(224,168,62,.10), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 48px 20px 80px;
+  }
+  .gate { position: relative; width: 240px; height: 240px; margin-bottom: 28px; }
+  .gate svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .gate .track { fill: none; stroke: var(--wall2); stroke-width: 10; }
+  .gate .arc { fill: none; stroke: var(--gold); stroke-width: 10; stroke-linecap: round;
+               transition: stroke-dashoffset 1s linear; }
+  .gate .center { position: absolute; inset: 0; display: flex; flex-direction: column;
+                  align-items: center; justify-content: center; }
+  .gate .kanji { font-size: 15px; letter-spacing: .5em; color: var(--dim); margin-right: -.5em; }
+  .gate .time { font-size: 46px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+  body:not(.locked) .gate .arc { stroke: var(--line); }
+  body:not(.locked) .gate .time { font-size: 40px; color: var(--dim); }
+
+  .banner { display: none; margin-bottom: 20px; padding: 8px 18px; border-radius: 999px;
+            background: rgba(224,106,90,.12); color: var(--red); font-size: 14px; border: 1px solid rgba(224,106,90,.35); }
+  .banner.show { display: block; }
+
+  .search { width: min(640px, 100%); position: relative; margin-bottom: 28px; }
+  .search input { width: 100%; padding: 18px 22px; font-size: 18px; border-radius: 16px;
+                  border: 1px solid var(--line); background: var(--wall); color: var(--text); outline: none; }
+  .search input:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(224,168,62,.18); }
+
+  .tiles { width: min(640px, 100%); display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
+  .tile { padding: 18px 14px; border-radius: 14px; background: var(--wall); border: 1px solid var(--line);
+          color: var(--text); font-size: 15px; text-align: center; cursor: pointer; transition: transform .12s, border-color .12s; }
+  .tile:hover { transform: translateY(-2px); border-color: var(--gold); }
+  .tile .dom { display: block; font-size: 11px; color: var(--dim); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .start { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin: 4px 0 32px; }
+  body.locked .start { display: none; }
+  .btn { padding: 12px 20px; border-radius: 12px; border: 1px solid var(--line); background: var(--wall2);
+         color: var(--text); font-size: 15px; cursor: pointer; }
+  .btn:hover { border-color: var(--gold); }
+  .btn.main { background: var(--gold); color: #1a1206; border-color: var(--gold); font-weight: 600; }
+  .btn.main:hover { background: var(--gold2); }
+  .btn.small { padding: 7px 12px; font-size: 13px; }
+  .num { width: 76px; padding: 12px; border-radius: 12px; border: 1px solid var(--line);
+         background: var(--wall); color: var(--text); font-size: 15px; text-align: center; }
+
+  .panel { width: min(640px, 100%); margin-top: 40px; border-top: 1px solid var(--line); padding-top: 24px; }
+  .panel h2 { font-size: 13px; letter-spacing: .3em; color: var(--dim); font-weight: 500; margin: 0 0 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px 6px 12px; border-radius: 999px;
+          background: var(--wall2); border: 1px solid var(--line); font-size: 13px; }
+  .chip button { background: none; border: none; color: var(--dim); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
+  .chip button:hover { color: var(--red); }
+  body.locked .chip button { display: none; }
+  .row { display: flex; gap: 8px; margin-bottom: 28px; }
+  .row input, textarea { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+                         background: var(--wall); color: var(--text); font-size: 14px; font-family: inherit; }
+  textarea { width: 100%; min-height: 110px; resize: vertical; margin-bottom: 8px; }
+  body.locked .unlocked-only { display: none; }
+  .note { font-size: 12px; color: var(--dim); }
+</style>
+</head>
+<body>
+  <div class="banner" id="banner">閉門中のサイト</div>
+
+  <div class="gate">
+    <svg viewBox="0 0 120 120">
+      <circle class="track" cx="60" cy="60" r="52"></circle>
+      <circle class="arc" id="arc" cx="60" cy="60" r="52"></circle>
+    </svg>
+    <div class="center">
+      <div class="kanji" id="label">開門</div>
+      <div class="time" id="time">--:--</div>
+    </div>
+  </div>
+
+  <div class="start">
+    <button class="btn" data-min="2">2分（試し）</button>
+    <button class="btn main" data-min="25">25分</button>
+    <button class="btn main" data-min="50">50分</button>
+    <button class="btn main" data-min="90">90分</button>
+    <input class="num" id="customMin" type="number" min="1" max="720" placeholder="分">
+    <button class="btn" id="customGo">籠城</button>
+  </div>
+
+  <form class="search" id="searchForm">
+    <input id="q" autocomplete="off" placeholder="検索 または URL" autofocus>
+  </form>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="panel">
+    <h2>閉門リスト</h2>
+    <div class="chips" id="chips"></div>
+    <form class="row" id="addForm">
+      <input id="addDomain" placeholder="例：reddit.com" autocomplete="off">
+      <button class="btn small">閉じる</button>
+    </form>
+
+    <div class="unlocked-only">
+      <h2>出撃先</h2>
+      <textarea id="sitesText" spellcheck="false"></textarea>
+      <div class="row"><button class="btn small" id="saveSites" type="button">保存</button>
+        <span class="note">1行に「名前 URL」</span></div>
+
+      <div id="parkedBox">
+        <h2>籠城前のタブ</h2>
+        <div class="row">
+          <button class="btn small" id="restore" type="button">開き直す</button>
+          <button class="btn small" id="clearParked" type="button">捨てる</button>
+          <span class="note" id="parkedCount"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="page.js"></script>
+</body>
+</html>
