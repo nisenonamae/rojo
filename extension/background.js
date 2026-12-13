@@ -121,7 +121,68 @@ async function endLock() {
   await chrome.storage.local.set({ lockUntil: 0, lockStart: 0 });
   await clearRules();
   chrome.alarms.clear('end');
+  await reopenGates();
 }
+
+// 籠城が終わったら、集中窓で開いていたページと籠城前のタブを、ふつうの窓1つにまとめ直す
+async function reopenGates() {
+  const base = chrome.runtime.getURL('');
+  const pops = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
+  const urls = [];
+  for (const w of pops) for (const t of w.tabs || []) {
+    const u = t.url || t.pendingUrl;
+    if (u && /^https?:/.test(u)) urls.push(u);
+  }
+  const s = await getState();
+  for (const p of s.parked || []) urls.push(p.url);
+  const uniq = [...new Set(urls)];
+  try {
+    await chrome.windows.create({ type: 'normal', focused: true, url: uniq.length ? uniq : undefined });
+  } catch (e) {}
+  await chrome.storage.local.set({ parked: [] });
+  for (const w of pops) {
+    if ((w.tabs || []).every(t => (t.url || t.pendingUrl || '').startsWith(base) || /^https?:/.test(t.url || t.pendingUrl || ''))) {
+      try { await chrome.windows.remove(w.id); } catch (e) {}
+    }
+  }
+}
+
+// 出撃ページの窓を探す
+async function findLauncher() {
+  const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['popup', 'normal'] });
+  for (const w of wins) for (const t of w.tabs || []) {
+    if ((t.url || t.pendingUrl || '').startsWith(LAUNCHER)) return { w, t };
+  }
+  return null;
+}
+
+// 出撃ページを手前に出す（なければ開く）
+async function showLauncher() {
+  const f = await findLauncher();
+  if (f) {
+    await chrome.windows.update(f.w.id, { focused: true, drawAttention: true }).catch(() => {});
+    await chrome.tabs.update(f.t.id, { active: true }).catch(() => {});
+    return;
+  }
+  const s = await evaluate();
+  if (isLocked(s)) await openPopup(LAUNCHER);
+  else await chrome.windows.create({ type: 'normal', url: LAUNCHER, focused: true });
+}
+
+// 籠城中は出撃ページをいつも1つ残しておく（閉じても戻ってくる＝Chromeから締め出されない）
+let relaunchTimer = null;
+chrome.windows.onRemoved.addListener(() => {
+  clearTimeout(relaunchTimer);
+  relaunchTimer = setTimeout(async () => {
+    const s = await getState();
+    if (!isLocked(s) || await findLauncher()) return;
+    const others = await chrome.windows.getAll();
+    const w = await openPopup(LAUNCHER);
+    if (others.length) await chrome.windows.update(w.id, { state: 'minimized' }).catch(() => {});
+  }, 700);
+});
+
+chrome.commands.onCommand.addListener(c => { if (c === 'open-launcher') showLauncher(); });
 
 // ---- 集中窓 ----
 // 集中窓を開く。Mac では state:'maximized' だと窓が見えない場所にできることがあるので、
@@ -135,7 +196,9 @@ async function openPopup(url) {
     }
   } catch (e) {}
   if (!size.width) size = { left: 60, top: 40, width: 1200, height: 820 };
-  const w = await chrome.windows.create({ url, type: 'popup', focused: true, ...size });
+  let w;
+  try { w = await chrome.windows.create({ url, type: 'popup', focused: true, ...size }); }
+  catch (e) { w = await chrome.windows.create({ url, type: 'popup', focused: true }); }   // 画面からはみ出す大きさだったとき
   try { await chrome.windows.update(w.id, { focused: true, drawAttention: true }); } catch (e) {}
   return w;
 }
@@ -293,11 +356,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   return true;
 });
 
-chrome.action.onClicked.addListener(async () => {
-  const s = await evaluate();
-  if (isLocked(s)) openPopup(LAUNCHER);
-  else chrome.tabs.create({ url: LAUNCHER });
-});
+chrome.action.onClicked.addListener(() => showLauncher());
 
 // ---- 自動更新（Mac）：手元のファイルが新しくなっていたら読み込み直す ----
 // Mac では ~/apps/rojo を1時間ごとに git pull しているので、push すればここで拾える。

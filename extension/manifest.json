@@ -1,12 +1,18 @@
 {
   "manifest_version": 3,
   "name": "籠城",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "集中のための籠城。ロック中は集中窓でだけChromeを使う。",
   "permissions": ["tabs", "storage", "alarms", "declarativeNetRequest"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
   "action": { "default_title": "籠城" },
+  "commands": {
+    "open-launcher": {
+      "suggested_key": { "default": "Alt+Shift+K" },
+      "description": "出撃ページを出す"
+    }
+  },
   "incognito": "spanning",
   "web_accessible_resources": [
     { "resources": ["shell.html", "shell.js", "page.html", "page.js"], "matches": ["<all_urls>"] }
