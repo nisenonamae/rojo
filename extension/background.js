@@ -6,7 +6,7 @@
 
 const LAUNCHER = chrome.runtime.getURL('shell.html');
 const WAIT_PAGE = chrome.runtime.getURL('wait.html');
-const MAX_LOCK_MIN = 12 * 60;          // 打ち間違いで閉じ込められないための上限
+const MAX_LOCK_MIN = 12 * 60;          // 輪で選べるのも12時間まで          // 打ち間違いで閉じ込められないための上限
 const OFFLINE_GRACE = 6 * 3600e3;      // ネットにつながらないまま終了時刻を6時間過ぎたら解除
 const PASS_MIN = 15;                   // 10秒待ちを通ったら、そのサイトは15分開く
 const REWARD_RATE = 0.2;               // 籠城50分でごほうび10分
@@ -232,6 +232,7 @@ async function endLock() {
   chrome.alarms.clear('end');
   await applyRules();
   await reopenGates();
+  notifyUI();
 }
 
 // ---- ごほうび時間 ----
@@ -240,7 +241,9 @@ async function settleReward(s) {
   if (!r.on) return;
   const used = Math.max(0, (Date.now() - r.at) / 60e3);
   const bal = Math.max(0, r.bal - used);
-  await chrome.storage.local.set({ reward: { bal, on: bal > 0 && !isLocked(s), at: Date.now() } });
+  const on = bal > 0 && !isLocked(s);
+  await chrome.storage.local.set({ reward: { bal, on, at: Date.now() } });
+  if (!on) { await applyRules(); await enforceTabs(); notifyUI(); }   // ごほうび時間が終わった
 }
 
 // ---- 集中窓 ----
@@ -436,7 +439,24 @@ async function gh(token, method, body, path) {
   return r;
 }
 
-let syncing = false, pushTimer = null;
+let syncing = false, syncAgain = false, pushTimer = null;
+
+// 設定を書き換える処理は1つずつ順番に（同時に走ると、あとの書き込みが前のを消してしまう）
+let chain = Promise.resolve();
+function serial(fn) { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; }
+
+// 開いている画面に「変わったよ」と知らせる（すぐ描き直す）
+const notifyUI = () => chrome.runtime.sendMessage({ type: 'state-changed' }).catch(() => {});
+
+// 閉じたサイトが、すでに開いているタブにあれば閉門の画面へ
+async function enforceTabs() {
+  const s = await getState();
+  const c = compute(s);
+  for (const t of await chrome.tabs.query({})) {
+    const u = t.url || '';
+    if (/^https?:/.test(u) && urlState(u, c) === 0) chrome.tabs.update(t.id, { url: LAUNCHER + '?b=1' }).catch(() => {});
+  }
+}
 // スマホに入っているアプリの一覧（スマホが GitHub に置く）。PC からもスマホのアプリを棚に入れられるように
 async function pullPhoneApps(token, force) {
   const s = await getState();
@@ -452,12 +472,19 @@ async function pullPhoneApps(token, force) {
 }
 
 async function syncNow(force) {
-  if (syncing) return;
+  if (syncing) { syncAgain = true; return; }     // 同期中に頼まれた分は、終わってからもう一度
   syncing = true;
-  const s = await getState();
-  const token = s.sync.token;
   try {
-    if (!token) return;
+    let n = 0;
+    do { syncAgain = false; await syncOnce(force); } while (syncAgain && ++n < 4);
+  } finally { syncing = false; }
+}
+
+async function syncOnce(force) {
+  const token = (await getState()).sync.token;
+  if (!token) return;
+  const setSync = patch => serial(async () => { const cur = await getState(); await chrome.storage.local.set({ sync: { ...cur.sync, ...patch, lastPull: Date.now() } }); });
+  try {
     const r = await gh(token, 'GET');
     let remote = null, sha;
     if (r.status === 200) {
@@ -467,25 +494,34 @@ async function syncNow(force) {
     } else if (r.status !== 404) {
       throw new Error('GitHub ' + r.status);
     }
-    if (remote && (remote.updatedAt || 0) > (s.updatedAt || 0)) {
-      const take = {};
-      for (const k of SYNC_KEYS) if (remote[k] !== undefined) take[k] = remote[k];
-      await chrome.storage.local.set(take);
-      await applyRules();
-    } else if (!remote || (s.updatedAt || 0) > (remote.updatedAt || 0)) {
-      const data = {};
-      for (const k of SYNC_KEYS) data[k] = s[k];
-      const p = await gh(token, 'PUT', { message: '籠城の設定', content: b64enc(JSON.stringify(data, null, 1)), sha });
-      if (!p.ok) throw new Error('GitHub ' + p.status);
-      signal('sync');                              // ほかの端末にすぐ知らせる
+    // 取ってくる間に変わったかもしれないので、比べるのは「今の」設定と
+    let pushData = null;
+    await serial(async () => {
+      const cur = await getState();
+      if (remote && (remote.updatedAt || 0) > (cur.updatedAt || 0)) {
+        const take = {};
+        for (const k of SYNC_KEYS) if (remote[k] !== undefined) take[k] = remote[k];
+        await chrome.storage.local.set(take);
+        await applyRules();
+        await enforceTabs();
+        notifyUI();
+      } else if (!remote || (cur.updatedAt || 0) > (remote.updatedAt || 0)) {
+        pushData = {};
+        for (const k of SYNC_KEYS) pushData[k] = cur[k];
+      }
+    });
+    if (pushData) {
+      const p = await gh(token, 'PUT', { message: '籠城の設定', content: b64enc(JSON.stringify(pushData, null, 1)), sha });
+      if (p.status === 409 || p.status === 422) syncAgain = true;        // 同時にほかの端末が書いた：取り直してやり直す
+      else if (!p.ok) throw new Error('GitHub ' + p.status);
+      else signal('sync');                                                 // ほかの端末にすぐ知らせる
     }
     await pullPhoneApps(token, force);
-    await chrome.storage.local.set({ sync: { ...s.sync, ok: true, err: '', lastPull: Date.now() } });
+    await setSync({ ok: true, err: '' });
   } catch (e) {
-    await chrome.storage.local.set({ sync: { ...s.sync, ok: false, err: String(e.message || e), lastPull: Date.now() } });
-  } finally {
-    syncing = false;
+    await setSync({ ok: false, err: String(e.message || e) });
   }
+  notifyUI();
 }
 
 // ---- 合図（Claude やほかの端末から「今すぐ更新して」）----
@@ -518,8 +554,9 @@ async function changed(patch) {
   const s = await getState();
   await chrome.storage.local.set({ ...patch, updatedAt: Math.max(nowOf(s), (s.updatedAt || 0) + 1) });
   await applyRules();
+  await enforceTabs();
   clearTimeout(pushTimer);
-  pushTimer = setTimeout(syncNow, 2500);
+  pushTimer = setTimeout(() => syncNow(), 800);
 }
 
 // ---- 画面へ返す状態 ----
@@ -571,15 +608,29 @@ function view(s) {
 
 // ---- 出撃ページとのやりとり ----
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (!m || m.type === 'state-changed') return;
   (async () => {
+    let after = null;
+    const special = await serial(() => handle(m, sender, fn => { after = fn; }));
+    if (special !== undefined) { reply(special); return; }
+    if (after) await after();
+    if (m.type === 'apps') { reply({ apps: (await getState()).phoneApps || [] }); return; }
+    reply(view(await getState()));
+  })();
+  return true;
+});
+
+async function handle(m, sender, later) {
+  {
     let s = await evaluate();
     const locked = isLocked(s);
     switch (m.type) {
       case 'status':
-        if (s.sync.token && Date.now() - (s.sync.lastPull || 0) > 60e3) syncNow();
+        if (s.sync.token && Date.now() - (s.sync.lastPull || 0) > 60e3) setTimeout(() => syncNow(), 0);
         break;
       case 'start':
         await startLock(m.minutes, m.strength);
+        await enforceTabs();
         break;
       case 'open':
         if (locked) await openPopup(m.url);
@@ -595,8 +646,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
           if (w.id === me || !t || !t.url || t.url.startsWith(base)) continue;
           list.push({ windowId: w.id, title: t.title, url: t.url, favIconUrl: t.favIconUrl });
         }
-        reply({ windows: list });
-        return;
+        return { windows: list };
       }
       case 'focus':
         try { await chrome.windows.update(m.windowId, { focused: true }); } catch (e) {}
@@ -650,6 +700,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
           const r = (await getState()).reward;
           await chrome.storage.local.set({ reward: { bal: r.bal, on: !!m.on && r.bal > 0, at: Date.now() } });
           await applyRules();
+          await enforceTabs();
         }
         break;
       case 'attempt': {
@@ -677,15 +728,15 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         break;
       case 'setToken':
         await chrome.storage.local.set({ sync: { ...s.sync, token: String(m.token || '').trim(), ok: null } });
-        await syncNow();
+        later(() => syncNow(true));
         break;
       case 'syncNow':
-        await syncNow(true);
+        later(() => syncNow(true));
         break;
       case 'apps':
-        if (s.sync.token) await pullPhoneApps(s.sync.token, false);
-        reply({ apps: (await getState()).phoneApps || [] });
-        return;
+        if (s.sync.token) later(() => pullPhoneApps(s.sync.token, false));
+        else return { apps: [] };
+        break;
       case 'restoreParked':
         if (!locked && s.parked.length) {
           await chrome.windows.create({ url: s.parked.map(p => p.url), type: 'normal' });
@@ -696,10 +747,9 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         if (!locked) await chrome.storage.local.set({ parked: [] });
         break;
     }
-    reply(view(await getState()));
-  })();
-  return true;
-});
+    return undefined;
+  }
+}
 
 // GitHub Pages のページから、トークンを受け取る（他のアプリと同じトークンを使う）
 chrome.runtime.onMessageExternal.addListener((m, sender, reply) => {
@@ -729,9 +779,9 @@ async function selfUpdate() {
 
 chrome.alarms.onAlarm.addListener(async a => {
   listen();
-  await evaluate();
+  await serial(() => evaluate());
   if (a.name === 'tick') {
-    await checkPlans();
+    await serial(() => checkPlans());
     const s = await getState();
     if (s.sync.token && Date.now() - (s.sync.lastPull || 0) > 3 * 60e3) await syncNow();
     selfUpdate();

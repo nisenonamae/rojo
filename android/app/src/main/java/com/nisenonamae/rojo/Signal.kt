@@ -36,9 +36,9 @@ object Signal {
         if (j.optString("event") != "message") return
         when (j.optString("message").trim()) {
             "apk" -> Updater.maybe(ctx, 0)
-            "sync" -> Lock.exec.execute { Sync.now(ctx) }
+            "sync" -> Sync.later(ctx)
             "ui" -> uiStamp = System.currentTimeMillis()
-            "all" -> { uiStamp = System.currentTimeMillis(); Lock.exec.execute { Sync.now(ctx) }; Updater.maybe(ctx, 0) }
+            "all" -> { uiStamp = System.currentTimeMillis(); Sync.later(ctx); Updater.maybe(ctx, 0) }
         }
     }
 

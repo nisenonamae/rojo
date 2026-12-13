@@ -23,7 +23,8 @@
   .banner { display: none; align-items: center; justify-content: center; gap: 8px; color: var(--red); font-size: 14px; margin: 4px 0 6px; }
   .banner.show { display: flex; }
   .dialwrap { display: flex; justify-content: center; margin: 4px 0 8px; }
-  #dial { touch-action: none; cursor: pointer; }
+  #dial { touch-action: none; cursor: pointer; user-select: none; -webkit-user-select: none; }
+  #dial text { pointer-events: none; }
   .seg { display: flex; background: var(--wall); border-radius: 14px; padding: 4px; gap: 4px; }
   .seg button { flex: 1; display: flex; justify-content: center; padding: 8px 0; border-radius: 10px; color: var(--dim); background: none; border: 0; cursor: pointer; }
   .seg button.on { background: var(--gold); color: #1a1204; }
@@ -104,6 +105,7 @@
           <circle id="knob" r="11" fill="#f3cf7a"/>
           <text id="num" x="120" y="132" text-anchor="middle" font-size="46" fill="#e8e4da" font-weight="500">50</text>
           <text id="unit" x="120" y="160" text-anchor="middle" font-size="14" fill="#8a93a3">分</text>
+          <g id="laps"></g>
         </svg>
       </div>
       <div id="pre">

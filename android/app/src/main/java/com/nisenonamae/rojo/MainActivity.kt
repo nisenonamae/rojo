@@ -68,6 +68,7 @@ class MainActivity : Activity() {
         Handler(Looper.getMainLooper()).postDelayed({ if (!shown) fallback() }, 6000)
         Shizuku.addRequestPermissionResultListener(permListener)
         Shizuku.addBinderReceivedListenerSticky(binderListener)
+        Api.onChange = { js("window.refresh && refresh()") }    // ほかの端末で設定が変わったら、すぐ描き直す
     }
 
     private fun fallback() {
@@ -87,6 +88,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        Api.onChange = null
         Shizuku.removeRequestPermissionResultListener(permListener)
         Shizuku.removeBinderReceivedListener(binderListener)
         super.onDestroy()

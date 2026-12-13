@@ -5,6 +5,7 @@ import android.util.Base64
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
 
 /** 設定を GitHub（notion-daily の rojo/settings.json）で3台に配る。新しいほうが勝つ */
 object Sync {
@@ -46,44 +47,69 @@ object Sync {
         if (pc < 300) { s.appsHash = hash; Signal.send("sync") }
     }
 
+    private val exec = Executors.newSingleThreadExecutor()
+    @Volatile private var again = false
+
+    /** 裏で同期する（画面の操作を待たせない） */
+    fun later(ctx: Context) {
+        val app = ctx.applicationContext
+        again = true
+        exec.execute { if (again) { again = false; now(app) } }
+    }
+
     @Synchronized
     fun now(ctx: Context) {
         val s = Store(ctx)
         val token = s.token
         if (token.isEmpty()) return
         try {
-            val (code, text) = req(token, "GET")
-            var remote: JSONObject? = null
-            var sha: String? = null
-            if (code == 200) {
-                val j = JSONObject(text)
-                sha = j.optString("sha")
-                remote = try { JSONObject(String(Base64.decode(j.optString("content"), Base64.DEFAULT))) } catch (e: Exception) { null }
-            } else if (code != 404) throw Exception("GitHub $code")
-            val local = s.settings
-            if (remote != null && remote.optLong("updatedAt") > local.optLong("updatedAt")) {
-                val take = JSONObject()
-                for (k in KEYS) if (remote.has(k)) take.put(k, remote.get(k)) else if (local.has(k)) take.put(k, local.get(k))
-                s.settings = take
-                Policy.seed(ctx, s)                 // 入っているアプリを、まだ入れていない棚に足す
-                Lock.reconcile(ctx, s)
-            }
-            val cur = s.settings
-            if (remote == null || cur.optLong("updatedAt") > remote.optLong("updatedAt")) {
-                val data = JSONObject()
-                for (k in KEYS) if (cur.has(k)) data.put(k, cur.get(k))
+            repeat(3) {
+                val (code, text) = req(token, "GET")
+                var remote: JSONObject? = null
+                var sha: String? = null
+                if (code == 200) {
+                    val j = JSONObject(text)
+                    sha = j.optString("sha")
+                    remote = try { JSONObject(String(Base64.decode(j.optString("content"), Base64.DEFAULT))) } catch (e: Exception) { null }
+                } else if (code != 404) throw Exception("GitHub $code")
+                // 取ってくる間に変わったかもしれないので、比べるのは「今の」設定と（画面の操作と同時に書かない）
+                var push: JSONObject? = null
+                synchronized(Store.LOCK) {
+                    val local = s.settings
+                    if (remote != null && remote.optLong("updatedAt") > local.optLong("updatedAt")) {
+                        val take = JSONObject()
+                        for (k in KEYS) if (remote.has(k)) take.put(k, remote.get(k)) else if (local.has(k)) take.put(k, local.get(k))
+                        s.settings = take
+                        Policy.seed(ctx, s)                 // 入っているアプリを、まだ入れていない棚に足す
+                        Lock.reconcile(ctx, s)
+                        Api.notifyChanged()
+                    }
+                    val cur = s.settings
+                    if (remote == null || cur.optLong("updatedAt") > remote.optLong("updatedAt")) {
+                        push = JSONObject().also { d -> for (k in KEYS) if (cur.has(k)) d.put(k, cur.get(k)) }
+                    }
+                }
+                val data = push ?: return finish(ctx, s, token)
                 val content = Base64.encodeToString(data.toString(1).toByteArray(), Base64.NO_WRAP)
                 val body = JSONObject().put("message", "籠城の設定").put("content", content)
                 if (sha != null) body.put("sha", sha)
                 val (pc, _) = req(token, "PUT", body.toString())
+                if (pc == 409 || pc == 422) return@repeat        // 同時にほかの端末が書いた：取り直してやり直す
                 if (pc >= 300) throw Exception("GitHub $pc")
                 Signal.send("sync")                // ほかの端末にすぐ知らせる
+                return finish(ctx, s, token)
             }
-            pushApps(ctx, s, token)
-            s.syncOk = 1; s.syncErr = ""
         } catch (e: Exception) {
             s.syncOk = 0; s.syncErr = e.message ?: e.toString()
+            s.lastPull = System.currentTimeMillis()
+            Api.notifyChanged()
         }
+    }
+
+    private fun finish(ctx: Context, s: Store, token: String) {
+        try { pushApps(ctx, s, token) } catch (_: Exception) {}
+        s.syncOk = 1; s.syncErr = ""
         s.lastPull = System.currentTimeMillis()
+        Api.notifyChanged()
     }
 }

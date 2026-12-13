@@ -6,6 +6,10 @@ import org.json.JSONObject
 
 /** 籠城の状態と設定（端末の中に保存。設定だけは GitHub で3台に配る） */
 class Store(ctx: Context) {
+    companion object {
+        /** 設定を読み書きするときの鍵（画面の操作と同期が同時に書かないように） */
+        val LOCK = Any()
+    }
     private val p = ctx.applicationContext.getSharedPreferences("rojo", Context.MODE_PRIVATE)
 
     private fun long(k: String) = p.getLong(k, 0)

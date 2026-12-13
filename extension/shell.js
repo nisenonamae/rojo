@@ -30,6 +30,11 @@ window.addEventListener('message', async e => {
   }
 });
 
+// 本体の状態が変わったら、画面をすぐ描き直させる
+chrome.runtime.onMessage.addListener(m => {
+  if (m && m.type === 'state-changed' && ui.contentWindow) ui.contentWindow.postMessage({ rojo: 'refresh' }, ORIGIN);
+});
+
 // 窓が開いた・閉じたら画面に知らせる
 const ping = () => ui.contentWindow && ui.contentWindow.postMessage({ rojo: 'windows' }, ORIGIN);
 chrome.windows.onCreated.addListener(() => setTimeout(ping, 800));

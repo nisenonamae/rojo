@@ -26,7 +26,7 @@ import java.util.concurrent.Executors
 object Lock {
     val exec = Executors.newSingleThreadExecutor()
 
-    private const val MAX_MIN = 12 * 60
+    private const val MAX_MIN = 12 * 60          // 輪で選べるのも12時間まで
     private const val OFFLINE_GRACE = 6 * 3600_000L
     private const val RESUSPEND_EVERY = 2 * 60_000L
     const val PASS_MIN = 15
@@ -158,6 +158,7 @@ object Lock {
         s.stats = st.put("locks", locks)
         s.lockUntil = 0; s.lockStart = 0; s.lockSnap = null
         reconcile(ctx, s)
+        Api.notifyChanged()
     }
 
     fun settleReward(s: Store) {
@@ -190,7 +191,8 @@ object Lock {
     }
 
     /** 定期的に呼ぶ：終了の判定・予定・止め直し・同期 */
-    fun tick(ctx: Context) {
+    fun tick(ctx: Context) = synchronized(Store.LOCK) { tickLocked(ctx) }
+    private fun tickLocked(ctx: Context) {
         val s = Store(ctx)
         if (s.lockUntil != 0L && now(s) >= s.lockUntil) {
             val ok = syncClock(s)
@@ -200,7 +202,7 @@ object Lock {
         settleReward(s)
         checkPlans(ctx, s)
         if (s.pending || System.currentTimeMillis() - s.lastResuspend > RESUSPEND_EVERY) reconcile(ctx, s)
-        if (s.token.isNotEmpty() && System.currentTimeMillis() - s.lastPull > 3 * 60_000) Sync.now(ctx)
+        if (s.token.isNotEmpty() && System.currentTimeMillis() - s.lastPull > 3 * 60_000) Sync.later(ctx)
     }
 
     fun tickAsync(ctx: Context) = exec.execute { try { tick(ctx.applicationContext) } catch (_: Throwable) {} }

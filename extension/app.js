@@ -45,6 +45,7 @@ if (!LOCAL && !ANDROID) {
     const d = e.data || {};
     if (d.rojo === 'reply' && waiting.has(d.id)) { waiting.get(d.id)(d.res); waiting.delete(d.id); }
     if (d.rojo === 'windows') renderWins();
+    if (d.rojo === 'refresh') refresh();
   });
   parent.postMessage({ rojo: 'ready' }, '*');
 }
@@ -115,14 +116,30 @@ function render() {
 }
 
 // ---- 輪 ----
-const C = 603.2, MAXM = 120;
+const C = 603.2, LAP = 120, MAXM = 720;   // 輪1周で2時間。何周でも回せて、12時間まで
 function dial(f) {
   $('#arc').style.strokeDashoffset = C * (1 - Math.max(0, Math.min(1, f)));
   const a = f * 2 * Math.PI - Math.PI / 2;
   $('#knob').setAttribute('cx', 120 + Math.cos(a) * 96);
   $('#knob').setAttribute('cy', 120 + Math.sin(a) * 96);
 }
-function setMin(m) { min = m; if (!st || !st.locked) { $('#num').textContent = m; dial(m / MAXM); } }
+function setMin(m) {
+  min = Math.max(5, Math.min(MAXM, m));
+  if (st && st.locked) return;
+  $('#num').textContent = min < 60 ? min : `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}`;
+  $('#unit').textContent = min < 60 ? '分' : '時間';
+  dial(min % LAP === 0 ? 1 : (min % LAP) / LAP);
+  laps(Math.floor((min - 1) / LAP));
+}
+// 何周目か（2時間ごとの点）
+function laps(n) {
+  const g = $('#laps');
+  g.innerHTML = '';
+  for (let i = 0; i < n; i++) {
+    const x = 120 + (i - (n - 1) / 2) * 12;
+    g.insertAdjacentHTML('beforeend', `<circle cx="${x}" cy="184" r="3.5" fill="#e0a83e"/>`);
+  }
+}
 function fmt(ms) {
   const t = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
   const p = n => String(n).padStart(2, '0');
@@ -162,6 +179,7 @@ function renderRing() {
   $('#inlock').style.display = L ? '' : 'none';
   $('#knob').style.opacity = L ? 0 : 1;
   $('#unit').textContent = L ? '' : '分';
+  if (L) laps(0);
   $('#num').setAttribute('font-size', L ? 40 : 46);
   $('#arc').setAttribute('stroke', L && st.strength === 2 ? '#e06a5a' : '#e0a83e');
   if (!L) {
@@ -213,6 +231,7 @@ async function renderWins() {
 }
 window.addEventListener('focus', renderWins);
 if (LOCAL) {
+  chrome.runtime.onMessage.addListener(m => { if (m && m.type === 'state-changed') refresh(); });
   chrome.windows.onCreated.addListener(() => setTimeout(renderWins, 800));
   chrome.windows.onRemoved.addListener(() => renderWins());
 }
@@ -235,25 +254,37 @@ $('#q').onsubmit = e => {
 // 輪をなぞって時間を決め、真ん中を押して始める
 let drag = false;
 const svg = $('#dial');
+// 輪の上の位置 → 1周の中の分（0〜120）。真ん中なら null
 function angleMin(e) {
   const r = svg.getBoundingClientRect(), x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;
   if (Math.hypot(x, y) / r.width * 240 < 62) return null;
   let a = Math.atan2(y, x) + Math.PI / 2;
   if (a < 0) a += 2 * Math.PI;
-  return Math.max(5, Math.round(a / (2 * Math.PI) * MAXM / 5) * 5);
+  return a / (2 * Math.PI) * LAP;
+}
+let lap = 0, prevA = 0;
+function dragTo(a) {
+  if (prevA > LAP * 0.75 && a < LAP * 0.25) lap++;          // 12時を時計回りに越えた
+  if (prevA < LAP * 0.25 && a > LAP * 0.75) lap--;          // 反時計回りに戻った
+  prevA = a;
+  if (lap < 0) lap = 0;
+  if (lap * LAP + a > MAXM) lap = Math.floor(MAXM / LAP) - 1;
+  setMin(Math.round((lap * LAP + a) / 5) * 5);
 }
 svg.addEventListener('pointerdown', e => {
   if (!st || st.locked) return;
-  const m = angleMin(e);
-  if (m === null) { startLock(); return; }
-  drag = true; svg.setPointerCapture(e.pointerId); setMin(m);
+  const a = angleMin(e);
+  if (a === null) { startLock(); return; }
+  lap = Math.max(0, Math.round((min - a) / LAP));
+  prevA = a;
+  drag = true; svg.setPointerCapture(e.pointerId); dragTo(a);
 });
 async function startLock() {
   const r = await send({ type: 'start', minutes: min, strength: str });
   if (r && r.err) { go(0); shake($('#setup') || svg); }
   if (r && !r.error) { st = r; skew = st.now - Date.now(); render(); }
 }
-svg.addEventListener('pointermove', e => { if (drag) { const m = angleMin(e); if (m) setMin(m); } });
+svg.addEventListener('pointermove', e => { if (drag) { const a = angleMin(e); if (a !== null) dragTo(a); } });
 svg.addEventListener('pointerup', () => drag = false);
 
 if (params.get('b') === '1') {
@@ -302,12 +333,21 @@ function renderShelves() {
           e.stopPropagation();
           const cur = v === 'mix' ? 0 : v;
           const nx = i === 0 ? (cur === 1 ? 2 : cur === 2 ? 0 : 1) : (cur ? 0 : 1);
+          for (const d of (devSel === 'all' ? DEVS : [devSel])) {       // 先に画面を変えてから送る（待たせない）
+            sh.levels[d] = (sh.levels[d] || [1, 1, 0]).slice();
+            sh.levels[d][i] = nx;
+          }
+          renderShelves();
           refresh({ type: 'setLevel', id: sh.id, idx: i, dev: devSel, value: nx });
         };
         dots.append(b);
       });
       row.querySelector('.rh').onclick = () => { openShelf = openShelf === sh.id ? null : sh.id; renderShelves(); };
-      row.querySelectorAll('.x').forEach(x => x.onclick = () => refresh({ type: 'removeSite', id: sh.id, site: x.dataset.e }));
+      row.querySelectorAll('.x').forEach(x => x.onclick = () => {
+        sh.sites = sh.sites.filter(y => y !== x.dataset.e);
+        renderShelves();
+        refresh({ type: 'removeSite', id: sh.id, site: x.dataset.e });
+      });
       const pk = row.querySelector('.pick');
       if (pk) pk.onclick = () => showPicker(row.querySelector('.picker'), sh.id);
       row.querySelector('form').onsubmit = e => {

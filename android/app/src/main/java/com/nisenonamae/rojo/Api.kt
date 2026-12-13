@@ -19,22 +19,28 @@ object Api {
     private fun normEntry(d: String) = d.trim().lowercase()
         .removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/')
 
+    /** 画面に「変わったよ」と知らせる（MainActivity が描き直す） */
+    @Volatile var onChange: (() -> Unit)? = null
+    fun notifyChanged() { try { onChange?.invoke() } catch (_: Exception) {} }
+
     /** 設定を変えたら、止め直して GitHub に送る */
     private fun changed(ctx: Context, s: Store, o: JSONObject) {
         o.put("updatedAt", maxOf(Lock.now(s), o.optLong("updatedAt") + 1))
         s.settings = o
         Lock.reconcile(ctx, s)
-        Lock.exec.execute { Sync.now(ctx) }
+        Sync.later(ctx)
     }
 
     private fun shelfOf(o: JSONObject, id: String): JSONObject? = Policy.shelves(o).firstOrNull { it.optString("id") == id }
 
-    fun handle(act: MainActivity?, ctx: Context, m: JSONObject): JSONObject {
+    fun handle(act: MainActivity?, ctx: Context, m: JSONObject): JSONObject = synchronized(Store.LOCK) { handleLocked(ctx, m) }
+
+    private fun handleLocked(ctx: Context, m: JSONObject): JSONObject {
         val s = Store(ctx)
         Lock.tick(ctx)
         val locked = Lock.isLocked(s)
         when (m.optString("type")) {
-            "status" -> if (s.token.isNotEmpty() && System.currentTimeMillis() - s.lastPull > 60_000) Lock.exec.execute { Sync.now(ctx) }
+            "status" -> if (s.token.isNotEmpty() && System.currentTimeMillis() - s.lastPull > 60_000) Sync.later(ctx)
             "start" -> {
                 val err = Lock.start(ctx, m.optInt("minutes", 25), m.optInt("strength", 1))
                 return view(ctx, s).put("err", err ?: "")
@@ -102,8 +108,8 @@ object Api {
                 Lock.reconcile(ctx, s)
             }
             "attempt" -> attempt(s)
-            "setToken" -> { s.token = m.optString("token").trim(); s.syncOk = -1; Sync.now(ctx) }
-            "syncNow" -> Sync.now(ctx)
+            "setToken" -> { s.token = m.optString("token").trim(); s.syncOk = -1; Sync.later(ctx) }
+            "syncNow" -> Sync.later(ctx)
             "apps" -> {
                 val pm = ctx.packageManager
                 val list = Lock.launcherApps(ctx).filter { it != Shell.SHIZUKU_PKG }
