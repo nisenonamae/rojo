@@ -1,14 +1,14 @@
 // 籠城 — 出撃ページの入れ物
 // 画面そのものは GitHub Pages から読む（push すれば全端末に自動で届く）。
 // 読めないとき（オフライン・github.io を閉門したとき）は、拡張機能の中にある控えの画面を出す。
-const REMOTE = 'https://nisenonamae.github.io/rojo/extension/page.html';
+const REMOTE = 'https://nisenonamae.github.io/rojo/extension/app.html';
 const ORIGIN = new URL(REMOTE).origin;
 const ui = document.getElementById('ui');
 const q = new URLSearchParams(location.search);
 q.set('v', chrome.runtime.getManifest().version);
 
 let ready = false;
-const fallback = () => { if (!ready) location.replace('page.html' + location.search); };
+const fallback = () => { if (!ready) location.replace('app.html' + location.search); };
 const timer = setTimeout(fallback, 3500);
 
 window.addEventListener('message', async e => {

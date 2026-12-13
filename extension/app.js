@@ -1,0 +1,371 @@
+// 籠城 — 画面（輪・棚・予定・記録）
+// 同じファイルが2通りに使われる：
+//  ・GitHub Pages から入れ物（shell.html）の中に読まれる（ふだん。push で自動更新）
+//  ・拡張機能の中の控えとして直接開かれる（オフラインのとき）
+const $ = s => document.querySelector(s);
+const params = new URLSearchParams(location.search);
+const LOCAL = !!(window.chrome && chrome.runtime && chrome.runtime.id);
+
+// ---- つなぐ（他のアプリと同じトークンを借りる）----
+// 拡張機能から ?grab=拡張機能のID で開かれる。このページは他のアプリと同じ場所（nisenonamae.github.io）にあるので、
+// それらが保存したつなぎ方を読める。読んだトークンは拡張機能に渡すだけで、どこにも書き出さない
+if (!LOCAL && params.get('grab') && window.top === window) {
+  const keys = ['roadmap-conn', 'sho-conn', 'kenseiin-conn', 'hyogikai-conn', 'kakushin-conn'];
+  let token = '';
+  for (const k of keys) {
+    try { const c = JSON.parse(localStorage.getItem(k) || 'null'); if (c && c.token) { token = c.token; break; } } catch (e) {}
+  }
+  document.body.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-size:40px" id="r"></div>`;
+  const r = document.getElementById('r');
+  if (!token) { r.innerHTML = ic('cloud-off', 56); r.style.color = '#e06a5a'; }
+  else {
+    try {
+      chrome.runtime.sendMessage(params.get('grab'), { type: 'setToken', token }, res => {
+        r.innerHTML = ic(res && res.ok ? 'check' : 'cloud-off', 56);
+        r.style.color = res && res.ok ? '#7fd3a6' : '#e06a5a';
+      });
+    } catch (e) { r.innerHTML = ic('cloud-off', 56); r.style.color = '#e06a5a'; }
+  }
+  throw new Error('grab');
+}
+
+let callId = 0;
+const waiting = new Map();
+const send = m => LOCAL ? chrome.runtime.sendMessage(m) : new Promise(res => {
+  const id = ++callId;
+  waiting.set(id, res);
+  parent.postMessage({ rojo: 'call', id, msg: m }, '*');
+});
+if (!LOCAL) {
+  window.addEventListener('message', e => {
+    if (e.source !== parent || !String(e.origin).startsWith('chrome-extension:')) return;
+    const d = e.data || {};
+    if (d.rojo === 'reply' && waiting.has(d.id)) { waiting.get(d.id)(d.res); waiting.delete(d.id); }
+    if (d.rojo === 'windows') renderWins();
+  });
+  parent.postMessage({ rojo: 'ready' }, '*');
+}
+
+const GROUPS = [
+  { id: 'study', name: '勉強', icon: 'pencil', color: '#e0a83e' },
+  { id: 'look', name: '調べる', icon: 'search', color: '#5b8def' },
+  { id: 'work', name: '作業・連絡', icon: 'message', color: '#3fb28a' },
+  { id: 'fun', name: '息抜き', icon: 'device-tv', color: '#d4537e' },
+  { id: 'ban', name: '禁止', icon: 'ban', color: '#e06a5a' }
+];
+const DEVS = ['mac', 'cb', 'phone'];
+const DEV_IC = { mac: 'device-desktop', cb: 'device-laptop', phone: 'device-mobile' };
+const LV_IC = ['door', 'door-off', 'wall'];
+const ST_IC = { 0: 'lock', 1: 'check', 2: 'hourglass' };
+
+let st = null, skew = 0, tab = 0, devSel = 'all', lvSel = 1, openShelf = null;
+let min = 50, str = 1, setSel = 0;
+
+const host = u => { try { return new URL(/^https?:/.test(u) ? u : 'https://' + u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
+function fav(entry, big) {
+  const h = host(entry.split('/')[0]);
+  const letter = (h[0] || '?').toUpperCase();
+  return `<span class="fav"><img src="https://www.google.com/s2/favicons?sz=${big ? 64 : 32}&domain=${encodeURIComponent(h)}" alt="" onerror="this.replaceWith(document.createTextNode('${letter}'))"></span>`;
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function shake(el) { el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
+
+async function refresh(msg = { type: 'status' }) {
+  const r = await send(msg);
+  if (!r || r.error) return;
+  st = r;
+  skew = st.now - Date.now();
+  render();
+}
+
+// ---- 共通 ----
+function renderTop() {
+  $('#devs').innerHTML = DEVS.map(d => `<span class="${d === st.device ? 'me' : ''}" style="display:inline-block;margin-right:8px">${ic(DEV_IC[d], 17)}</span>`).join('');
+  const c = $('#cloud');
+  c.className = 'cl ' + (st.sync.ok ? 'ok' : st.sync.has && st.sync.ok === false ? 'ng' : '');
+  c.innerHTML = ic(st.sync.has ? 'cloud' : 'cloud-off', 19);
+}
+$('#cloud').onclick = () => { go(3); if (st && st.sync.has) refresh({ type: 'syncNow' }); };
+
+const TABS = ['clock', 'layout-list', 'calendar', 'chart-bar'];
+$('#bn').innerHTML = TABS.map((t, i) => `<button data-i="${i}" aria-label="${['輪', '棚', '予定', '記録'][i]}">${ic(t, 24)}</button>`).join('');
+document.querySelectorAll('#bn button').forEach(b => b.onclick = () => go(+b.dataset.i));
+function go(i) {
+  tab = i;
+  document.querySelectorAll('.scr').forEach((s, j) => s.classList.toggle('on', i === j));
+  document.querySelectorAll('#bn button').forEach((b, j) => b.classList.toggle('on', i === j));
+  try { localStorage.setItem('rojo-tab', i); } catch (e) {}
+}
+
+let first = true;
+function render() {
+  if (first) { first = false; if (st.locked) go(0); }
+  document.title = st.locked ? '籠城中' : '籠城';
+  if (!LOCAL) parent.postMessage({ rojo: 'title', title: document.title }, '*');
+  renderTop();
+  renderRing();
+  renderShelves();
+  renderPlans();
+  renderRecord();
+}
+
+// ---- 輪 ----
+const C = 603.2, MAXM = 120;
+function dial(f) {
+  $('#arc').style.strokeDashoffset = C * (1 - Math.max(0, Math.min(1, f)));
+  const a = f * 2 * Math.PI - Math.PI / 2;
+  $('#knob').setAttribute('cx', 120 + Math.cos(a) * 96);
+  $('#knob').setAttribute('cy', 120 + Math.sin(a) * 96);
+}
+function setMin(m) { min = m; if (!st || !st.locked) { $('#num').textContent = m; dial(m / MAXM); } }
+function fmt(ms) {
+  const t = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  const p = n => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
+}
+
+function openList() {
+  const idx = st.locked ? st.strength : 0;
+  const out = [];
+  for (const g of GROUPS) for (const sh of st.shelves.filter(x => x.group === g.id)) {
+    const L = (sh.levels && sh.levels[st.device]) || [1, 1, 0];
+    const snapSh = st.locked && st.lockSnap ? st.lockSnap.shelves.find(x => x.id === sh.id) : null;
+    const LS = snapSh ? (snapSh.levels[st.device] || L) : L;
+    if (L[idx] === 1 && LS[idx] === 1) for (const e of sh.sites) out.push(e);
+  }
+  for (const x of st.exceptions || []) out.push(x);
+  return [...new Set(out)];
+}
+
+function renderRing() {
+  const L = st.locked;
+  $('#pre').style.display = L ? 'none' : '';
+  $('#inlock').style.display = L ? '' : 'none';
+  $('#knob').style.opacity = L ? 0 : 1;
+  $('#unit').textContent = L ? '' : '分';
+  $('#num').setAttribute('font-size', L ? 40 : 46);
+  $('#arc').setAttribute('stroke', L && st.strength === 2 ? '#e06a5a' : '#e0a83e');
+  if (!L) {
+    $('#str').innerHTML = [1, 2].map(v => `<button data-v="${v}" class="${str === v ? 'on' : ''}" aria-label="${v === 1 ? 'ふつうの籠城' : '強い籠城'}">${ic(LV_IC[v], 22)}</button>`).join('');
+    $('#str').querySelectorAll('button').forEach(b => b.onclick = () => { str = +b.dataset.v; renderRing(); });
+    $('#sets').innerHTML = (st.sets || []).map((s, i) => `<button class="dot ${setSel === i ? 'on' : ''}" data-i="${i}">${esc(s.k)}</button>`).join('');
+    $('#sets').querySelectorAll('button').forEach(b => b.onclick = () => {
+      setSel = +b.dataset.i;
+      const s = st.sets[setSel];
+      setMin(s.min); str = s.str; renderRing();
+    });
+    setMin(min);
+    const r = st.reward;
+    const rb = $('#reward');
+    rb.className = 'rw' + (r.on ? ' on' : '');
+    rb.innerHTML = `${ic('wheat', 20)}<span style="font-size:18px">${Math.floor(r.bal)}</span>${ic(r.on ? 'player-pause' : 'player-play', 18)}`;
+    rb.style.display = r.bal >= 1 || r.on ? '' : 'none';
+    rb.onclick = () => refresh({ type: 'reward', on: !r.on });
+    $('#rbar').style.display = r.on ? '' : 'none';
+    $('#rbar div').style.width = Math.min(100, r.bal / 30 * 100) + '%';
+    $('#parked').innerHTML = st.parked.length ? `<button class="win" id="restore">${ic('folder-open', 18)}<span>${st.parked.length}</span></button>` : '';
+    const rs = $('#restore'); if (rs) rs.onclick = () => refresh({ type: 'restoreParked' });
+  } else {
+    $('#tiles').innerHTML = openList().map(e => `<button class="tile" data-u="${esc(e)}">${fav(e, 1)}<span class="t">${esc(e)}</span></button>`).join('');
+    $('#tiles').querySelectorAll('.tile').forEach(t => t.onclick = () => openUrl('https://' + t.dataset.u));
+    renderWins();
+  }
+  tick();
+}
+
+function tick() {
+  if (!st) return;
+  if (st.locked) {
+    const left = st.lockUntil - (Date.now() + skew);
+    $('#num').textContent = fmt(left);
+    dial(left / Math.max(1, st.lockUntil - st.lockStart));
+    if (left <= 0) setTimeout(refresh, 2500);
+  }
+}
+setInterval(tick, 1000);
+setInterval(() => { if (st && st.reward.on) refresh(); }, 30000);
+
+async function renderWins() {
+  if (!st || !st.locked) return;
+  const r = await send({ type: 'windows' });
+  const items = (r && r.windows) || [];
+  $('#wins').innerHTML = items.map(t => `<button class="win" data-w="${t.windowId}">${fav(host(t.url))}<span>${esc(t.title || t.url)}</span></button>`).join('');
+  $('#wins').querySelectorAll('.win').forEach(b => b.onclick = () => send({ type: 'focus', windowId: +b.dataset.w }));
+}
+window.addEventListener('focus', renderWins);
+if (LOCAL) {
+  chrome.windows.onCreated.addListener(() => setTimeout(renderWins, 800));
+  chrome.windows.onRemoved.addListener(() => renderWins());
+}
+
+function openUrl(url) {
+  if (st && st.locked) send({ type: 'open', url });
+  else if (LOCAL) location.href = url;
+  else parent.postMessage({ rojo: 'nav', url }, '*');
+}
+$('#qi').innerHTML = ic('search', 18);
+$('#q').onsubmit = e => {
+  e.preventDefault();
+  const v = $('#qv').value.trim();
+  if (!v) return;
+  const looksUrl = !/\s/.test(v) && /\.[a-z]{2,}(\/|$|:|\?)/i.test(v);
+  $('#qv').value = '';
+  openUrl(looksUrl ? (/^https?:\/\//i.test(v) ? v : 'https://' + v) : 'https://www.google.com/search?q=' + encodeURIComponent(v));
+};
+
+// 輪をなぞって時間を決め、真ん中を押して始める
+let drag = false;
+const svg = $('#dial');
+function angleMin(e) {
+  const r = svg.getBoundingClientRect(), x = e.clientX - r.left - r.width / 2, y = e.clientY - r.top - r.height / 2;
+  if (Math.hypot(x, y) / r.width * 240 < 62) return null;
+  let a = Math.atan2(y, x) + Math.PI / 2;
+  if (a < 0) a += 2 * Math.PI;
+  return Math.max(5, Math.round(a / (2 * Math.PI) * MAXM / 5) * 5);
+}
+svg.addEventListener('pointerdown', e => {
+  if (!st || st.locked) return;
+  const m = angleMin(e);
+  if (m === null) { refresh({ type: 'start', minutes: min, strength: str }); return; }
+  drag = true; svg.setPointerCapture(e.pointerId); setMin(m);
+});
+svg.addEventListener('pointermove', e => { if (drag) { const m = angleMin(e); if (m) setMin(m); } });
+svg.addEventListener('pointerup', () => drag = false);
+
+if (params.get('b') === '1') {
+  $('#banner').classList.add('show');
+  $('#banner').innerHTML = ic('lock', 18);
+  send({ type: 'attempt' });
+}
+
+// ---- 棚 ----
+function levelsFor(sh, d) { return (sh.levels && sh.levels[d]) || [1, 1, 0]; }
+function cell(sh, i) {
+  if (devSel !== 'all') return levelsFor(sh, devSel)[i];
+  const vs = new Set(DEVS.map(d => levelsFor(sh, d)[i]));
+  return vs.size > 1 ? 'mix' : levelsFor(sh, 'mac')[i];
+}
+const differs = sh => DEVS.some(d => JSON.stringify(levelsFor(sh, d)) !== JSON.stringify(levelsFor(sh, 'mac')));
+
+function renderShelves() {
+  $('#devsel').innerHTML = ['all', ...DEVS].map(d => `<button data-d="${d}" class="${devSel === d ? 'on' : ''}" aria-label="${d}">${ic(d === 'all' ? 'devices' : DEV_IC[d], 20)}</button>`).join('');
+  $('#devsel').querySelectorAll('button').forEach(b => b.onclick = () => { devSel = b.dataset.d; renderShelves(); });
+  $('#lvsel').innerHTML = [0, 1, 2].map(v => `<button data-v="${v}" class="${lvSel === v ? 'on' : ''}" aria-label="${['ふだん', 'ふつうの籠城', '強い籠城'][v]}">${ic(LV_IC[v], 22)}</button>`).join('');
+  $('#lvsel').querySelectorAll('button').forEach(b => b.onclick = () => { lvSel = +b.dataset.v; renderShelves(); });
+
+  const box = $('#shelves');
+  box.innerHTML = '';
+  for (const g of GROUPS) {
+    const list = st.shelves.filter(x => x.group === g.id);
+    if (!list.length) continue;
+    box.insertAdjacentHTML('beforeend', `<div class="grp"><span style="color:${g.color}">${ic(g.icon, 16)}</span>${g.name}</div>`);
+    for (const sh of list) {
+      const now = cell(sh, lvSel);
+      const row = document.createElement('div');
+      row.className = 'row' + (now === 0 ? ' closed' : '') + (openShelf === sh.id ? ' open' : '');
+      row.innerHTML = `<div class="rh"><div class="nm">${esc(sh.name)}${differs(sh) ? '<span class="ov"></span>' : ''}</div><div class="chips">${sh.sites.slice(0, 8).map(e => fav(e)).join('')}</div><div class="dots"></div></div>
+        <div class="edit">${sh.sites.map(e => `<div class="site">${fav(e)}<span class="t">${esc(e)}</span><button class="x" data-e="${esc(e)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('')}
+        <form class="add"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button></form></div>`;
+      const dots = row.querySelector('.dots');
+      [0, 1, 2].forEach(i => {
+        const v = cell(sh, i);
+        const b = document.createElement('button');
+        b.className = 'd' + (v === 1 ? ' o' : v === 2 ? ' w' : v === 'mix' ? ' mix' : '') + (i === lvSel ? ' cur' : '');
+        b.innerHTML = v === 'mix' ? '' : ic(ST_IC[v], 14);
+        b.onclick = e => {
+          e.stopPropagation();
+          const cur = v === 'mix' ? 0 : v;
+          const nx = i === 0 ? (cur === 1 ? 2 : cur === 2 ? 0 : 1) : (cur ? 0 : 1);
+          refresh({ type: 'setLevel', id: sh.id, idx: i, dev: devSel, value: nx });
+        };
+        dots.append(b);
+      });
+      row.querySelector('.rh').onclick = () => { openShelf = openShelf === sh.id ? null : sh.id; renderShelves(); };
+      row.querySelectorAll('.x').forEach(x => x.onclick = () => refresh({ type: 'removeSite', id: sh.id, site: x.dataset.e }));
+      row.querySelector('form').onsubmit = e => {
+        e.preventDefault();
+        const inp = e.target.querySelector('input');
+        if (!/\./.test(inp.value)) { shake(inp); return; }
+        refresh({ type: 'addSite', id: sh.id, site: inp.value });
+      };
+      box.append(row);
+    }
+  }
+  $('#exh').innerHTML = `<span style="color:var(--gold)">${ic('ticket', 16)}</span>例外`;
+  $('#exlist').innerHTML = (st.exceptions || []).map(x => `<div class="site">${fav(x)}<span class="t">${esc(x)}</span><button class="x" data-e="${esc(x)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('') +
+    `<form class="add"><input placeholder="youtube.com/playlist?list=..." autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button></form>`;
+  $('#exlist').querySelectorAll('.x').forEach(x => x.onclick = () => refresh({ type: 'removeException', url: x.dataset.e }));
+  $('#exlist form').onsubmit = e => {
+    e.preventDefault();
+    const inp = e.target.querySelector('input');
+    if (!/\./.test(inp.value)) { shake(inp); return; }
+    refresh({ type: 'addException', url: inp.value });
+  };
+}
+
+// ---- 予定 ----
+const WD = '月火水木金土日'.split('');
+function savePlans(plans) { refresh({ type: 'setPlans', plans }); }
+function renderPlans() {
+  const box = $('#plans');
+  if (box.contains(document.activeElement)) return;   // 入力中は書き換えない
+  const plans = JSON.parse(JSON.stringify(st.plans || []));
+  box.innerHTML = '';
+  plans.forEach((p, n) => {
+    const c = document.createElement('div');
+    c.className = 'card';
+    c.innerHTML = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+        <button class="ib on" data-a="str" aria-label="強さ" style="color:${p.str === 2 ? '#e06a5a' : '#e0a83e'}">${ic(LV_IC[p.str], 24)}</button>
+        <input type="time" class="tm" data-a="from" value="${esc(p.from)}"><span style="color:var(--mute)">–</span><input type="time" class="tm" data-a="to" value="${esc(p.to)}">
+        <span style="flex:1"></span><button class="ib" data-a="del" aria-label="消す">${ic('trash', 18)}</button></div>
+      <div style="display:flex;justify-content:space-between">${WD.map((w, i) => `<button class="wd ${p.days[i] ? 'on' : ''}" data-d="${i}">${w}</button>`).join('')}</div>
+      <div style="display:flex;gap:12px;margin-top:10px">${DEVS.map((d, i) => `<button class="ib ${p.dv[i] ? 'on' : ''}" data-v="${i}" aria-label="${d}">${ic(DEV_IC[d], 20)}</button>`).join('')}</div>`;
+    c.querySelector('[data-a=str]').onclick = () => { p.str = p.str === 2 ? 1 : 2; savePlans(plans); };
+    c.querySelector('[data-a=del]').onclick = () => { plans.splice(n, 1); savePlans(plans); };
+    c.querySelectorAll('.tm').forEach(t => t.onchange = () => { p[t.dataset.a] = t.value; t.blur(); savePlans(plans); });
+    c.querySelectorAll('.wd').forEach(b => b.onclick = () => { p.days[+b.dataset.d] = p.days[+b.dataset.d] ? 0 : 1; savePlans(plans); });
+    c.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { p.dv[+b.dataset.v] = p.dv[+b.dataset.v] ? 0 : 1; savePlans(plans); });
+    box.append(c);
+  });
+}
+$('#addplan').innerHTML = ic('plus', 22);
+$('#addplan').onclick = () => {
+  const plans = JSON.parse(JSON.stringify(st.plans || []));
+  plans.push({ str: 1, from: '09:00', to: '12:00', days: [1, 1, 1, 1, 1, 0, 0], dv: [1, 1, 1] });
+  savePlans(plans);
+};
+
+// ---- 記録 ----
+function renderRecord() {
+  const bal = st.reward.bal;
+  $('#rbal').textContent = Math.floor(bal);
+  const h = 68 * Math.min(1, bal / 60);
+  $('#rice').setAttribute('height', h);
+  $('#rice').setAttribute('y', 74 - h);
+  const W = st.week.days, mx = Math.max(60, ...W);
+  $('#bars').innerHTML = W.map((m, i) => {
+    const hh = m / mx * 86, x = 12 + i * 41;
+    return `<rect x="${x}" y="${96 - hh}" width="26" height="${Math.max(hh, 2)}" rx="5" fill="${i === st.week.todayIdx ? '#e0a83e' : '#3a4352'}"/><text x="${x + 13}" y="114" text-anchor="middle" font-size="11" fill="#8a93a3">${WD[i]}</text>`;
+  }).join('');
+  $('#i-done').innerHTML = ic('shield-check', 22);
+  $('#i-try').innerHTML = ic('swords', 22);
+  $('#done').textContent = st.week.done;
+  $('#tries').textContent = st.week.attempts;
+  const conn = $('#conn');
+  if (conn.contains(document.activeElement)) return;
+  if (st.sync.has && st.sync.ok) {
+    conn.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;gap:8px;color:#7fd3a6">${ic('cloud', 20)}${ic('check', 18)}</div>`;
+  } else {
+    conn.innerHTML = `<button class="rw" id="grab" style="margin-top:0">${ic('cloud', 20)}${ic('refresh', 16)}</button>
+      <form class="add" id="tok"><input type="password" placeholder="ghp_..." autocomplete="off"><button aria-label="保存">${ic('check', 18)}</button></form>
+      <div class="msg ${st.sync.ok === false ? 'err' : ''}">${esc(st.sync.err || '')}</div>`;
+    $('#grab').onclick = () => { if (st.locked) { shake($('#grab')); return; } send({ type: 'connect' }); };
+    $('#tok').onsubmit = e => { e.preventDefault(); const v = e.target.querySelector('input').value.trim(); if (v) refresh({ type: 'setToken', token: v }); };
+  }
+}
+
+let start = 0;
+try { start = +(localStorage.getItem('rojo-tab') || 0); } catch (e) {}
+go(params.get('b') === '1' ? 0 : start);
+refresh();
+setInterval(() => refresh(), 60000);

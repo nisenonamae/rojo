@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>籠城</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0d1117; --wall:#161c26; --wall2:#1d2532; --line:#2a3445; --text:#e8e4da; --dim:#8a93a3; --mute:#5c6675; --gold:#e0a83e; --gold2:#f3cf7a; --red:#e06a5a; --green:#3d7a5c; --amber:#8a6a2a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font-family: "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif; }
+  body { display: flex; justify-content: center; }
+  .app { width: 100%; max-width: 520px; min-height: 100vh; display: flex; flex-direction: column; padding: 14px 16px 0; }
+  .top { display: flex; align-items: center; gap: 10px; color: var(--mute); min-height: 28px; }
+  .top .me { color: var(--gold); }
+  .top .sp { flex: 1; }
+  .top .cl { cursor: pointer; }
+  .top .cl.ok { color: #7fd3a6; } .top .cl.ng { color: var(--red); }
+  .body { flex: 1; padding-bottom: 20px; }
+  .bn { position: sticky; bottom: 0; display: flex; background: var(--bg); border-top: 1px solid var(--wall2); margin: 0 -16px; }
+  .bn button { flex: 1; background: none; border: 0; padding: 14px 0 16px; color: var(--mute); cursor: pointer; display: flex; justify-content: center; }
+  .bn button.on { color: var(--gold); }
+  button { font: inherit; }
+  .banner { display: none; align-items: center; justify-content: center; gap: 8px; color: var(--red); font-size: 14px; margin: 4px 0 6px; }
+  .banner.show { display: flex; }
+  .dialwrap { display: flex; justify-content: center; margin: 4px 0 8px; }
+  #dial { touch-action: none; cursor: pointer; }
+  .seg { display: flex; background: var(--wall); border-radius: 14px; padding: 4px; gap: 4px; }
+  .seg button { flex: 1; display: flex; justify-content: center; padding: 8px 0; border-radius: 10px; color: var(--dim); background: none; border: 0; cursor: pointer; }
+  .seg button.on { background: var(--gold); color: #1a1204; }
+  .seg.dev button.on { background: var(--text); color: var(--bg); }
+  .center { display: flex; justify-content: center; gap: 10px; align-items: center; }
+  .dot { width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 15px; border: 1.5px solid transparent; background: var(--wall); color: var(--dim); cursor: pointer; }
+  .dot.on { border-color: var(--gold); color: var(--gold2); }
+  .pill { display: flex; align-items: center; gap: 8px; background: var(--wall); border-radius: 999px; height: 46px; padding: 0 16px; color: var(--dim); }
+  .pill input { flex: 1; background: none; border: 0; color: var(--text); font: inherit; font-size: 15px; outline: none; min-width: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 6px; margin-top: 16px; }
+  .tile { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; color: #c9c4b8; cursor: pointer; background: none; border: 0; min-width: 0; }
+  .tile span.t { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fav { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: #fff; background: var(--wall2); overflow: hidden; flex-shrink: 0; }
+  .fav img { width: 100%; height: 100%; object-fit: cover; background: #fff; }
+  .tile .fav { width: 44px; height: 44px; border-radius: 12px; font-size: 16px; }
+  .wins { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
+  .win { display: flex; align-items: center; gap: 10px; background: var(--wall); border: 0; border-radius: 12px; padding: 9px 12px; color: var(--text); text-align: left; cursor: pointer; font-size: 13px; }
+  .win span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .grp { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); margin: 14px 2px 4px; }
+  .row { background: var(--wall); border-radius: 12px; margin-top: 6px; transition: opacity .2s; }
+  .row.closed { opacity: .42; }
+  .rh { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; }
+  .nm { width: 74px; font-size: 13px; flex-shrink: 0; display: flex; align-items: center; gap: 5px; }
+  .ov { width: 6px; height: 6px; border-radius: 50%; background: var(--gold); }
+  .chips { flex: 1; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .dots { display: flex; gap: 6px; flex-shrink: 0; }
+  .d { width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid var(--line); display: flex; align-items: center; justify-content: center; color: var(--mute); cursor: pointer; background: none; padding: 0; }
+  .d.o { background: var(--green); border-color: var(--green); color: #d8f3e4; }
+  .d.w { background: var(--amber); border-color: var(--amber); color: #fbe6b8; }
+  .d.mix { background: repeating-linear-gradient(45deg, var(--green) 0 3px, transparent 3px 6px); border-color: var(--green); }
+  .d.cur { outline: 2px solid var(--text); outline-offset: 2px; }
+  .edit { display: none; padding: 2px 10px 10px; }
+  .row.open .edit { display: block; }
+  .site { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; border-top: 1px solid var(--wall2); }
+  .site .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .x { background: none; border: 0; color: var(--mute); cursor: pointer; display: flex; padding: 2px; }
+  .add { display: flex; gap: 6px; margin-top: 6px; }
+  .add input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 10px; height: 36px; padding: 0 10px; font: inherit; font-size: 13px; outline: none; }
+  .add button { background: var(--wall2); border: 0; color: var(--text); border-radius: 10px; width: 40px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .card { background: var(--wall); border-radius: 14px; padding: 12px; margin-top: 8px; }
+  .card.addc { display: flex; justify-content: center; color: var(--mute); border: 1.5px dashed var(--line); background: none; cursor: pointer; width: 100%; }
+  .wd { width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; background: var(--bg); color: var(--mute); cursor: pointer; border: 0; }
+  .wd.on { background: var(--gold); color: #1a1204; }
+  .tm { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 10px; height: 38px; padding: 0 8px; font: inherit; font-size: 17px; color-scheme: dark; }
+  .ib { background: none; border: 0; color: var(--dim); cursor: pointer; display: flex; padding: 4px; }
+  .ib.on { color: var(--gold); }
+  .big { font-size: 30px; font-weight: 500; }
+  .g2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .rw { display: flex; align-items: center; justify-content: center; gap: 8px; height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--wall); color: var(--text); cursor: pointer; width: 100%; margin-top: 12px; }
+  .rw.on { background: #3a1f2b; border-color: #d4537e; color: #f4c0d1; }
+  .bar { height: 5px; background: var(--wall2); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+  .bar div { height: 100%; background: #d4537e; }
+  .msg { font-size: 12px; color: var(--dim); text-align: center; margin-top: 6px; min-height: 16px; }
+  .err { color: var(--red); }
+  .scr { display: none; }
+  .scr.on { display: block; }
+  .ic { display: block; }
+  .shake { animation: sh .3s; }
+  @keyframes sh { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top">
+    <span id="devs"></span><span class="sp"></span>
+    <span class="cl" id="cloud" role="button" aria-label="同期"></span>
+  </div>
+
+  <div class="body">
+    <!-- 輪 -->
+    <div class="scr" id="s0">
+      <div class="banner" id="banner"></div>
+      <div class="dialwrap">
+        <svg id="dial" viewBox="0 0 240 240" width="240" height="240">
+          <circle cx="120" cy="120" r="96" fill="none" stroke="#1d2532" stroke-width="14"/>
+          <circle id="arc" cx="120" cy="120" r="96" fill="none" stroke="#e0a83e" stroke-width="14" stroke-linecap="round" stroke-dasharray="603.2" transform="rotate(-90 120 120)"/>
+          <circle id="knob" r="11" fill="#f3cf7a"/>
+          <text id="num" x="120" y="132" text-anchor="middle" font-size="46" fill="#e8e4da" font-weight="500">50</text>
+          <text id="unit" x="120" y="160" text-anchor="middle" font-size="14" fill="#8a93a3">分</text>
+        </svg>
+      </div>
+      <div id="pre">
+        <div class="center" style="margin-bottom:12px">
+          <div class="seg" id="str" style="width:140px"></div>
+          <div class="center" id="sets" style="gap:6px"></div>
+        </div>
+        <button class="rw" id="reward"></button>
+        <div class="bar" id="rbar" style="display:none"><div></div></div>
+        <div class="wins" id="parked"></div>
+      </div>
+      <div id="inlock" style="display:none">
+        <form class="pill" id="q"><span id="qi"></span><input id="qv" autocomplete="off" spellcheck="false"></form>
+        <div class="tiles" id="tiles"></div>
+        <div class="wins" id="wins"></div>
+      </div>
+    </div>
+
+    <!-- 棚 -->
+    <div class="scr" id="s1">
+      <div class="seg dev" id="devsel" style="margin-bottom:6px"></div>
+      <div class="seg" id="lvsel"></div>
+      <div id="shelves"></div>
+      <div class="grp" id="exh"></div>
+      <div class="row open"><div class="edit" id="exlist"></div></div>
+    </div>
+
+    <!-- 予定 -->
+    <div class="scr" id="s2">
+      <div id="plans"></div>
+      <button class="card addc" id="addplan"></button>
+    </div>
+
+    <!-- 記録 -->
+    <div class="scr" id="s3">
+      <div class="card" style="display:flex;align-items:center;gap:16px">
+        <svg viewBox="0 0 60 80" width="52" height="70"><clipPath id="cp"><rect x="6" y="6" width="48" height="68" rx="14"/></clipPath><rect x="6" y="6" width="48" height="68" rx="14" fill="#0d1117"/><rect id="rice" x="6" y="74" width="48" height="0" fill="#e0a83e" clip-path="url(#cp)"/><rect x="6" y="6" width="48" height="68" rx="14" fill="none" stroke="#8a6a2a" stroke-width="1.5"/></svg>
+        <div><span id="rbal" class="big">0</span><span style="color:var(--dim)"> 分</span></div>
+      </div>
+      <div class="card"><svg viewBox="0 0 300 120" width="100%" id="bars"></svg></div>
+      <div class="g2">
+        <div class="card" style="text-align:center"><span id="i-done" style="display:flex;justify-content:center;color:#7fd3a6"></span><div class="big" id="done">0</div></div>
+        <div class="card" style="text-align:center"><span id="i-try" style="display:flex;justify-content:center;color:var(--red)"></span><div class="big" id="tries">0</div></div>
+      </div>
+      <div class="card" id="conn"></div>
+    </div>
+  </div>
+
+  <div class="bn" id="bn"></div>
+</div>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

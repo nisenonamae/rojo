@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>10秒待ち</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d1117; color: #e8e4da; font-family: "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif; }
+  body { display: flex; align-items: center; justify-content: center; }
+  .box { width: 300px; text-align: center; }
+  .site { font-size: 14px; color: #8a93a3; margin-bottom: 18px; word-break: break-all; }
+  .row { display: flex; gap: 10px; margin-top: 26px; }
+  button { flex: 1; height: 56px; border-radius: 14px; border: 1px solid #2a3445; background: #161c26; color: #e8e4da; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  button.back { background: #e0a83e; border-color: #e0a83e; color: #1a1204; }
+  button.go { opacity: .3; pointer-events: none; transition: opacity .3s; }
+  button.go.on { opacity: 1; pointer-events: auto; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="site" id="site"></div>
+  <svg viewBox="0 0 120 120" width="150" height="150">
+    <circle cx="60" cy="60" r="50" fill="none" stroke="#1d2532" stroke-width="8"/>
+    <circle id="ring" cx="60" cy="60" r="50" fill="none" stroke="#e0a83e" stroke-width="8" stroke-linecap="round" stroke-dasharray="314.2" transform="rotate(-90 60 60)"/>
+    <text id="num" x="60" y="72" text-anchor="middle" font-size="36" fill="#e8e4da">10</text>
+  </svg>
+  <div class="row">
+    <button class="back" id="back" aria-label="引き返す"></button>
+    <button class="go" id="go" aria-label="入る"></button>
+  </div>
+</div>
+<script src="icons.js"></script>
+<script src="wait.js"></script>
+</body>
+</html>
