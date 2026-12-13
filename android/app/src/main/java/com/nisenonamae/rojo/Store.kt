@@ -56,6 +56,8 @@ class Store(ctx: Context) {
     var syncOk: Int get() = p.getInt("syncOk", -1); set(v) { p.edit().putInt("syncOk", v).commit() }
     var syncErr: String get() = str("syncErr", ""); set(v) { putStr("syncErr", v) }
     var lastPull: Long get() = long("lastPull"); set(v) { p.edit().putLong("lastPull", v).apply() }
+    /** GitHub に置いたアプリ一覧の控え（変わったときだけ置き直す） */
+    var appsHash: String get() = str("appsHash", ""); set(v) { putStr("appsHash", v) }
     /** はじめの振り分けで一度入れたアプリ（消したあとで勝手に戻さないため） */
     var seeded: Set<String>
         get() = p.getStringSet("seeded", emptySet())!!.toSet()

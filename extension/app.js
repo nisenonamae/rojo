@@ -284,14 +284,14 @@ function renderShelves() {
     if (!list.length) continue;
     box.insertAdjacentHTML('beforeend', `<div class="grp"><span style="color:${g.color}">${ic(g.icon, 16)}</span>${g.name}</div>`);
     for (const sh of list) {
-      const showApps = devSel === 'phone' || (devSel === 'all' && st.device === 'phone');
+      const showApps = devSel === 'phone' || devSel === 'all';   // スマホのアプリはどの端末からでも見て、入れられる
       const items = sh.sites.filter(e => showApps || !e.startsWith('app:'));
       const now = cell(sh, lvSel);
       const row = document.createElement('div');
       row.className = 'row' + (now === 0 ? ' closed' : '') + (openShelf === sh.id ? ' open' : '');
       row.innerHTML = `<div class="rh"><div class="nm">${esc(sh.name)}${differs(sh) ? '<span class="ov"></span>' : ''}</div><div class="chips">${items.slice(0, 8).map(e => fav(e)).join('')}</div><div class="dots"></div></div>
         <div class="edit">${items.map(e => `<div class="site">${fav(e)}<span class="t">${esc(label(e))}</span><button class="x" data-e="${esc(e)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('')}
-        <form class="add"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button>${st.device === 'phone' ? `<button type="button" class="pick" aria-label="アプリ">${ic('apps', 18)}</button>` : ''}</form><div class="picker"></div></div>`;
+        <form class="add"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button>${showApps ? `<button type="button" class="pick" aria-label="スマホのアプリ">${ic('device-mobile', 18)}</button>` : ''}</form><div class="picker"></div></div>`;
       const dots = row.querySelector('.dots');
       [0, 1, 2].forEach(i => {
         const v = cell(sh, i);
@@ -345,6 +345,7 @@ async function showPicker(box, id) {
     box.querySelectorAll('[data-p]').forEach(d => d.onclick = () => { appsCache = null; refresh({ type: 'addSite', id, site: 'app:' + d.dataset.p }); });
   };
   box.querySelector('.f').oninput = draw;
+  if (!appsCache.length) { box.innerHTML = `<div style="display:flex;justify-content:center;padding:10px;color:var(--mute)">${ic('device-mobile', 20)}${ic('cloud-off', 20)}</div>`; appsCache = null; return; }
   draw();
 }
 

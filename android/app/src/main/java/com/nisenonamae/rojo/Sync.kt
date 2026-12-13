@@ -9,10 +9,11 @@ import java.net.URL
 /** 設定を GitHub（notion-daily の rojo/settings.json）で3台に配る。新しいほうが勝つ */
 object Sync {
     private const val API = "https://api.github.com/repos/nisenonamae/notion-daily/contents/rojo/settings.json"
+    private const val APPS_API = "https://api.github.com/repos/nisenonamae/notion-daily/contents/rojo/phone-apps.json"
     private val KEYS = listOf("shelves", "exceptions", "sets", "plans", "updatedAt")
 
-    private fun req(token: String, method: String, body: String? = null): Pair<Int, String> {
-        val c = URL(API).openConnection() as HttpURLConnection
+    private fun req(token: String, method: String, body: String? = null, url: String = API): Pair<Int, String> {
+        val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = method
         c.connectTimeout = 10_000; c.readTimeout = 20_000; c.useCaches = false
         c.setRequestProperty("Authorization", "Bearer $token")
@@ -26,6 +27,23 @@ object Sync {
         val text = try { (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: "" } catch (e: Exception) { "" }
         c.disconnect()
         return code to text
+    }
+
+    /** 入っているアプリの一覧を GitHub に置く（PC からもスマホのアプリを棚に入れられるように） */
+    private fun pushApps(ctx: Context, s: Store, token: String) {
+        val list = Lock.launcherApps(ctx).filter { it != Shell.SHIZUKU_PKG }
+            .map { it to Policy.label(ctx, it) }.sortedBy { it.second }
+        val arr = org.json.JSONArray()
+        for ((pkg, name) in list) arr.put(JSONObject().put("pkg", pkg).put("name", name))
+        val hash = arr.toString().hashCode().toString()
+        if (hash == s.appsHash) return
+        val (gc, gt) = req(token, "GET", null, APPS_API)
+        val sha = if (gc == 200) JSONObject(gt).optString("sha") else null
+        val content = Base64.encodeToString(JSONObject().put("apps", arr).put("updatedAt", System.currentTimeMillis()).toString().toByteArray(), Base64.NO_WRAP)
+        val body = JSONObject().put("message", "籠城：スマホのアプリ一覧").put("content", content)
+        if (sha != null) body.put("sha", sha)
+        val (pc, _) = req(token, "PUT", body.toString(), APPS_API)
+        if (pc < 300) { s.appsHash = hash; Signal.send("sync") }
     }
 
     @Synchronized
@@ -61,6 +79,7 @@ object Sync {
                 if (pc >= 300) throw Exception("GitHub $pc")
                 Signal.send("sync")                // ほかの端末にすぐ知らせる
             }
+            pushApps(ctx, s, token)
             s.syncOk = 1; s.syncErr = ""
         } catch (e: Exception) {
             s.syncOk = 0; s.syncErr = e.message ?: e.toString()

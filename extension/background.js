@@ -53,6 +53,7 @@ const DEFAULTS = {
   stats: { locks: [], attempts: {} },
   parked: [],
   sync: { token: '', ok: null, lastPull: 0, err: '' },
+  phoneApps: [], appsPull: 0,
   blocklist: null
 };
 
@@ -425,8 +426,8 @@ const b64enc = str => btoa(unescape(encodeURIComponent(str)));
 const b64dec = str => decodeURIComponent(escape(atob(String(str).replace(/\n/g, ''))));
 const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'updatedAt'];
 
-async function gh(token, method, body) {
-  const r = await fetch(`https://api.github.com/repos/${REPO}/contents/${SETTINGS_PATH}`, {
+async function gh(token, method, body, path) {
+  const r = await fetch(`https://api.github.com/repos/${REPO}/contents/${path || SETTINGS_PATH}`, {
     method,
     cache: 'no-store',
     headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
@@ -436,7 +437,21 @@ async function gh(token, method, body) {
 }
 
 let syncing = false, pushTimer = null;
-async function syncNow() {
+// スマホに入っているアプリの一覧（スマホが GitHub に置く）。PC からもスマホのアプリを棚に入れられるように
+async function pullPhoneApps(token, force) {
+  const s = await getState();
+  if (!force && Date.now() - (s.appsPull || 0) < 10 * 60e3) return;
+  try {
+    const r = await gh(token, 'GET', null, 'rojo/phone-apps.json');
+    if (r.status === 200) {
+      const j = await r.json();
+      const d = JSON.parse(b64dec(j.content));
+      await chrome.storage.local.set({ phoneApps: d.apps || [], appsPull: Date.now() });
+    } else await chrome.storage.local.set({ appsPull: Date.now() });
+  } catch (e) {}
+}
+
+async function syncNow(force) {
   if (syncing) return;
   syncing = true;
   const s = await getState();
@@ -464,6 +479,7 @@ async function syncNow() {
       if (!p.ok) throw new Error('GitHub ' + p.status);
       signal('sync');                              // ほかの端末にすぐ知らせる
     }
+    await pullPhoneApps(token, force);
     await chrome.storage.local.set({ sync: { ...s.sync, ok: true, err: '', lastPull: Date.now() } });
   } catch (e) {
     await chrome.storage.local.set({ sync: { ...s.sync, ok: false, err: String(e.message || e), lastPull: Date.now() } });
@@ -485,7 +501,7 @@ function listen() {
   } catch (e) { ws = null; }
 }
 async function onSignal(msg) {
-  if (msg === 'sync' || msg === 'all') await syncNow();
+  if (msg === 'sync' || msg === 'all') await syncNow(true);
   if (msg === 'ui' || msg === 'all') await reloadScreens();
   if (msg === 'pull' || msg === 'all') {
     for (let i = 0; i < 24; i++) { await sleep(5000); await selfUpdate(); }   // Mac の見張り役が git pull したら読み込み直す
@@ -548,7 +564,8 @@ function view(s) {
     parked: s.parked,
     reward: { bal: s.reward.bal, on: c.rewardOn },
     week: weekStats(s),
-    sync: { has: !!s.sync.token, ok: s.sync.ok, err: s.sync.err }
+    sync: { has: !!s.sync.token, ok: s.sync.ok, err: s.sync.err },
+    appNames: Object.fromEntries((s.phoneApps || []).map(a => ['app:' + a.pkg, a.name]))
   };
 }
 
@@ -598,8 +615,8 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         break;
       }
       case 'addSite': {
-        const e = normEntry(m.site);
-        if (e && /\./.test(hostOf(e))) {
+        const e = String(m.site || '').startsWith('app:') ? String(m.site) : normEntry(m.site);
+        if (e && (e.startsWith('app:') || /\./.test(hostOf(e)))) {
           const shelves = clone(s.shelves);
           for (const x of shelves) x.sites = x.sites.filter(y => y !== e);   // 1つの棚にだけ入れる
           const sh = shelves.find(x => x.id === m.id);
@@ -663,8 +680,12 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         await syncNow();
         break;
       case 'syncNow':
-        await syncNow();
+        await syncNow(true);
         break;
+      case 'apps':
+        if (s.sync.token) await pullPhoneApps(s.sync.token, false);
+        reply({ apps: (await getState()).phoneApps || [] });
+        return;
       case 'restoreParked':
         if (!locked && s.parked.length) {
           await chrome.windows.create({ url: s.parked.map(p => p.url), type: 'normal' });
