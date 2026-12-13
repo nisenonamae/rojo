@@ -25,11 +25,14 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk ../rojo.apk
+          echo "$GITHUB_RUN_NUMBER" > ../version.txt
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
           name: 籠城 Android（最新）
-          body: 最新の籠城（Android）。rojo.apk を入れるだけで更新できます。
-          files: rojo.apk
+          body: 最新の籠城（Android）。一度入れれば、あとは自動で更新されます（Shizuku が動いているとき）。
+          files: |
+            rojo.apk
+            version.txt
           make_latest: true

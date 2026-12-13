@@ -22,6 +22,7 @@ class GuardService : AccessibilityService() {
     private val loop = object : Runnable {
         override fun run() {
             Lock.tickAsync(this@GuardService)
+            Updater.maybe(this@GuardService)
             handler.postDelayed(this, 20_000)
         }
     }

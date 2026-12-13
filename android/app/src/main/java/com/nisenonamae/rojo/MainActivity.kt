@@ -6,20 +6,41 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.os.Handler
+import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 
-/** 出撃画面（中身は assets/index.html） */
+/**
+ * 出撃画面。画面そのものは GitHub Pages から読む（push すれば自動で新しくなる）。
+ * 読めないとき（オフラインなど）は、アプリの中の控え（assets/index.html）を出す。
+ */
 class MainActivity : Activity() {
+
+    companion object {
+        const val REMOTE = "https://nisenonamae.github.io/rojo/android/app/src/main/assets/index.html"
+        const val LOCAL = "file:///android_asset/index.html"
+    }
+    private var shown = false
+    private var fellBack = false
 
     private lateinit var web: WebView
     private lateinit var store: Store
 
-    private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> js("refresh()") }
-    private val binderListener = Shizuku.OnBinderReceivedListener { js("refresh()"); Lock.tickAsync(this) }
+    private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        Lock.exec.execute { Revive.ensureGuard(this); js("window.refresh && refresh()") }
+    }
+    private val binderListener = Shizuku.OnBinderReceivedListener {
+        js("window.refresh && refresh()"); Lock.tickAsync(this)
+        Lock.exec.execute { Revive.ensureGuard(this) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,15 +52,40 @@ class MainActivity : Activity() {
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.addJavascriptInterface(Bridge(), "Rojo")
+        web.webViewClient = object : WebViewClient() {
+            override fun onReceivedError(v: WebView, req: WebResourceRequest, err: WebResourceError) {
+                if (req.isForMainFrame) fallback()
+            }
+            override fun onReceivedHttpError(v: WebView, req: WebResourceRequest, res: WebResourceResponse) {
+                if (req.isForMainFrame) fallback()
+            }
+            override fun onPageFinished(v: WebView, url: String) { if (!fellBack) shown = true }
+            // この画面の中では、ほかのページへ移らせない（開くのは集中ブラウザで）
+            override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+                val u = req.url.toString()
+                return !(u.startsWith(REMOTE) || u.startsWith(LOCAL))
+            }
+        }
         setContentView(web)
-        web.loadUrl("file:///android_asset/index.html")
+        web.loadUrl(REMOTE + "?v=" + Updater.localVersion(this))
+        Handler(Looper.getMainLooper()).postDelayed({ if (!shown) fallback() }, 6000)
         Shizuku.addRequestPermissionResultListener(permListener)
         Shizuku.addBinderReceivedListenerSticky(binderListener)
+    }
+
+
+    private fun fallback() {
+        if (fellBack) return
+        fellBack = true
+        web.stopLoading()
+        web.loadUrl(LOCAL)
     }
 
     override fun onResume() {
         super.onResume()
         Lock.tickAsync(this)
+        Updater.maybe(this, 5 * 60_000L)
+        Lock.exec.execute { Revive.ensureGuard(this) }
         js("window.refresh && refresh()")
     }
 
@@ -64,6 +110,8 @@ class MainActivity : Activity() {
                 .put("guard", GuardService.running)
                 .put("pending", store.pending || (!locked && store.suspended.isNotEmpty()))
                 .put("shizukuInstalled", installed(Shell.SHIZUKU_PKG))
+                .put("version", Updater.localVersion(this@MainActivity))
+                .put("update", Updater.hasUpdate(this@MainActivity))
                 .toString()
         }
 
@@ -149,6 +197,13 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun retry() = Lock.tickAsync(this@MainActivity)
+
+        /** Shizuku が使えないときの手動更新（ブラウザで最新版を落とす） */
+        @JavascriptInterface
+        fun update() {
+            if (Lock.isLocked(store)) return
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/nisenonamae/rojo/releases/download/android-latest/rojo.apk")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
     }
 
     private fun installed(pkg: String) = try {

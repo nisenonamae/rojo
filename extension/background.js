@@ -1,11 +1,11 @@
-// 籠城 v0.1 — 試作
+// 籠城 — 本体（見張りの核）
 // ロック中：
 //  ・普通の窓は開いた瞬間に「集中窓」（ツールバーのないポップアップ窓）へ移す
 //  ・拡張機能の管理ページや設定ページは開いた瞬間に出撃ページへ飛ばす
 //  ・閉門リストのサイトは Chrome 本体のルール（declarativeNetRequest）で止める
 //    → タスクマネージャーでこの拡張機能を止めても、ルールは残る
 
-const LAUNCHER = chrome.runtime.getURL('page.html');
+const LAUNCHER = chrome.runtime.getURL('shell.html');
 const MAX_LOCK_MIN = 12 * 60;          // 打ち間違いで閉じ込められないための上限
 const OFFLINE_GRACE = 6 * 3600e3;      // ネットにつながらないまま終了時刻を6時間過ぎたら解除
 
@@ -65,7 +65,7 @@ async function applyRules(s) {
   const addRules = domains.length ? [
     {
       id: 1, priority: 1,
-      action: { type: 'redirect', redirect: { extensionPath: '/page.html?b=1' } },
+      action: { type: 'redirect', redirect: { extensionPath: '/shell.html?b=1' } },
       condition: { requestDomains: domains, resourceTypes: ['main_frame'] }
     },
     {
@@ -232,6 +232,22 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     switch (m.type) {
       case 'status':
         break;
+      case 'windows': {            // 開いているページ（集中窓）の一覧
+        const me = sender.tab ? sender.tab.windowId : -1;
+        const base = chrome.runtime.getURL('');
+        const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
+        const list = [];
+        for (const w of wins) {
+          const t = (w.tabs || [])[0];
+          if (w.id === me || !t || !t.url || t.url.startsWith(base)) continue;
+          list.push({ windowId: w.id, title: t.title, url: t.url, favIconUrl: t.favIconUrl });
+        }
+        reply({ windows: list });
+        return;
+      }
+      case 'focus':
+        try { await chrome.windows.update(m.windowId, { focused: true }); } catch (e) {}
+        break;
       case 'start':
         await startLock(m.minutes);
         break;
@@ -283,11 +299,27 @@ chrome.action.onClicked.addListener(async () => {
   else chrome.tabs.create({ url: LAUNCHER });
 });
 
-chrome.alarms.onAlarm.addListener(() => evaluate());
+// ---- 自動更新（Mac）：手元のファイルが新しくなっていたら読み込み直す ----
+// Mac では ~/apps/rojo を1時間ごとに git pull しているので、push すればここで拾える。
+// 籠城中は読み込み直さない（更新を抜け道にしないため）。終わってから更新する。
+async function selfUpdate() {
+  try {
+    const s = await getState();
+    if (isLocked(s)) return;
+    const r = await fetch(chrome.runtime.getURL('manifest.json') + '?t=' + Date.now(), { cache: 'no-store' });
+    const disk = (await r.json()).version;
+    if (disk && disk !== chrome.runtime.getManifest().version) chrome.runtime.reload();
+  } catch (e) {}
+}
+
+chrome.alarms.onAlarm.addListener(async a => {
+  await evaluate();
+  if (a.name === 'tick') selfUpdate();
+});
 
 function boot() {
   chrome.alarms.create('tick', { periodInMinutes: 1 });
-  evaluate();
+  evaluate().then(selfUpdate);
 }
 chrome.runtime.onStartup.addListener(boot);
 chrome.runtime.onInstalled.addListener(boot);

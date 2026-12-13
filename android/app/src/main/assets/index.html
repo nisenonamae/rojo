@@ -73,6 +73,7 @@
   <div class="setup" id="setup">
     <div class="step"><div class="dot" id="dShizuku"></div><span id="tShizuku">Shizuku</span><button class="btn small" id="bShizuku">開く</button></div>
     <div class="step"><div class="dot" id="dGuard"></div><span>見張り（ユーザー補助）</span><button class="btn small" id="bGuard">オンにする</button></div>
+    <div class="step" id="updateRow" style="display:none"><div class="dot"></div><span>新しい版があります</span><button class="btn small" id="bUpdate">入れる</button></div>
     <div class="step" id="pendingRow" style="display:none"><div class="dot"></div><span>解除待ち：Shizukuを起動すると解除</span><button class="btn small" id="bRetry">再試行</button></div>
   </div>
 
@@ -141,7 +142,10 @@ function refresh() {
   $('#dGuard').classList.toggle('ok', st.guard);
   $('#bGuard').style.display = st.guard ? 'none' : '';
   $('#pendingRow').style.display = st.pending ? '' : 'none';
-  $('#setup').classList.toggle('show', !shOk || !st.guard || st.pending);
+  // 自動更新は Shizuku が動いていれば勝手に済む。動いていないときだけ手で入れる
+  const upd = !!st.update && !shOk && !st.locked && typeof R.update === 'function';
+  $('#updateRow').style.display = upd ? '' : 'none';
+  $('#setup').classList.toggle('show', !shOk || !st.guard || st.pending || upd);
 
   // 出撃先・閉門サイト
   const sites = JSON.parse(R.sites());
@@ -232,6 +236,7 @@ $('#appFilter').oninput = renderApps;
 $('#bShizuku').onclick = () => st.shizuku === 'noperm' ? R.requestShizuku() : R.openShizuku();
 $('#bGuard').onclick = () => R.openAccessibility();
 $('#bRetry').onclick = () => { R.retry(); setTimeout(refresh, 1500); };
+$('#bUpdate').onclick = () => R.update && R.update();
 
 loadApps();
 refresh();

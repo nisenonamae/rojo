@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "籠城",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "集中のための籠城。ロック中は集中窓でだけChromeを使う。",
   "permissions": ["tabs", "storage", "alarms", "declarativeNetRequest"],
   "host_permissions": ["<all_urls>"],
@@ -9,6 +9,6 @@
   "action": { "default_title": "籠城" },
   "incognito": "spanning",
   "web_accessible_resources": [
-    { "resources": ["page.html", "page.js"], "matches": ["<all_urls>"] }
+    { "resources": ["shell.html", "shell.js", "page.html", "page.js"], "matches": ["<all_urls>"] }
   ]
 }

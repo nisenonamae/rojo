@@ -51,6 +51,14 @@
                 android:resource="@xml/guard" />
         </service>
 
+        <receiver
+            android:name=".Revive"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

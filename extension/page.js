@@ -1,6 +1,26 @@
-// 籠城 v0.1 — 出撃ページ
+// 籠城 — 出撃ページ
+// 同じファイルが2通りに使われる：
+//  ・GitHub Pages から入れ物（shell.html）の中に読まれる（ふだん。push で自動更新）
+//  ・拡張機能の中の控えとして直接開かれる（オフラインのとき）
 const $ = s => document.querySelector(s);
-const send = m => chrome.runtime.sendMessage(m);
+const LOCAL = !!(window.chrome && chrome.runtime && chrome.runtime.id);
+const PARENT = 'chrome-extension:';
+let callId = 0;
+const waiting = new Map();
+const send = m => LOCAL ? chrome.runtime.sendMessage(m) : new Promise(res => {
+  const id = ++callId;
+  waiting.set(id, res);
+  parent.postMessage({ rojo: 'call', id, msg: m }, '*');
+});
+if (!LOCAL) {
+  window.addEventListener('message', e => {
+    if (e.source !== parent || !String(e.origin).startsWith(PARENT)) return;
+    const d = e.data || {};
+    if (d.rojo === 'reply' && waiting.has(d.id)) { waiting.get(d.id)(d.res); waiting.delete(d.id); }
+    if (d.rojo === 'windows') renderOpenWindows();
+  });
+  parent.postMessage({ rojo: 'ready' }, '*');
+}
 const CIRC = 2 * Math.PI * 52;
 
 let st = null;
@@ -73,30 +93,24 @@ function render() {
 // 開いているページ（タブの代わり）。押すとその窓に切り替わる
 async function renderOpenWindows() {
   if (!st || !st.locked) return;
-  const me = await chrome.windows.getCurrent();
-  const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
-  const items = [];
-  for (const w of wins) {
-    if (w.id === me.id) continue;
-    const t = (w.tabs || [])[0];
-    if (!t || !t.url || t.url.startsWith(chrome.runtime.getURL(''))) continue;
-    items.push({ w, t });
-  }
+  const items = (await send({ type: 'windows' })).windows || [];
   $('#openBox').classList.toggle('has', items.length > 0);
-  $('#openList').replaceChildren(...items.map(({ w, t }) => {
+  $('#openList').replaceChildren(...items.map(t => {
     const b = document.createElement('button');
     b.className = 'win';
     if (t.favIconUrl && /^https?:/.test(t.favIconUrl)) {
       const img = document.createElement('img'); img.src = t.favIconUrl; b.append(img);
     }
     const s = document.createElement('span'); s.textContent = t.title || t.url; b.append(s);
-    b.onclick = () => chrome.windows.update(w.id, { focused: true });
+    b.onclick = () => send({ type: 'focus', windowId: t.windowId });
     return b;
   }));
 }
-chrome.windows.onCreated.addListener(() => setTimeout(renderOpenWindows, 800));
-chrome.windows.onRemoved.addListener(() => renderOpenWindows());
-chrome.tabs.onUpdated.addListener((id, info) => { if (info.title) renderOpenWindows(); });
+if (LOCAL) {
+  chrome.windows.onCreated.addListener(() => setTimeout(renderOpenWindows, 800));
+  chrome.windows.onRemoved.addListener(() => renderOpenWindows());
+  chrome.tabs.onUpdated.addListener((id, info) => { if (info.title) renderOpenWindows(); });
+}
 window.addEventListener('focus', renderOpenWindows);
 
 function tick() {
@@ -117,7 +131,8 @@ setInterval(tick, 1000);
 
 function go(url) {
   if (st && st.locked) send({ type: 'open', url });
-  else location.href = url;
+  else if (LOCAL) location.href = url;
+  else parent.postMessage({ rojo: 'nav', url }, '*');
 }
 
 $('#searchForm').onsubmit = e => {

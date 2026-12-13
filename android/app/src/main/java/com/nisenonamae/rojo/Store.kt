@@ -39,6 +39,10 @@ class Store(ctx: Context) {
         get() = p.getLong("lastResuspend", 0)
         set(v) { p.edit().putLong("lastResuspend", v).apply() }
 
+    var lastUpdateCheck: Long
+        get() = p.getLong("lastUpdateCheck", 0)
+        set(v) { p.edit().putLong("lastUpdateCheck", v).apply() }
+
     /** 集中ブラウザで閉じるサイト */
     var blocklist: List<String>
         get() = p.getString("blocklist", null)?.let { s ->
