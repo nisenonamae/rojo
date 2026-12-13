@@ -115,6 +115,7 @@ function compute(s) {
   for (const list of lists) for (const sh of list) {
     const L = (sh.levels && sh.levels[DEV]) || [1, 1, 0];
     for (const e of sh.sites) {
+      if (e.startsWith('app:')) continue;          // スマホのアプリはスマホだけが見る
       let v = L[idx] ?? 0;
       if (locked && v === 2) v = 0;
       if (!locked && v !== 1 && rewardOn && sh.group !== 'ban') v = 1;

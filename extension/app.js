@@ -5,6 +5,7 @@
 const $ = s => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const LOCAL = !!(window.chrome && chrome.runtime && chrome.runtime.id);
+const ANDROID = !LOCAL && typeof window.RojoA !== 'undefined';   // スマホのアプリの中
 
 // ---- つなぐ（他のアプリと同じトークンを借りる）----
 // 拡張機能から ?grab=拡張機能のID で開かれる。このページは他のアプリと同じ場所（nisenonamae.github.io）にあるので、
@@ -34,9 +35,11 @@ const waiting = new Map();
 const send = m => LOCAL ? chrome.runtime.sendMessage(m) : new Promise(res => {
   const id = ++callId;
   waiting.set(id, res);
-  parent.postMessage({ rojo: 'call', id, msg: m }, '*');
+  if (ANDROID) RojoA.callAsync(id, JSON.stringify(m));
+  else parent.postMessage({ rojo: 'call', id, msg: m }, '*');
 });
-if (!LOCAL) {
+window.__rojo = (id, res) => { if (waiting.has(id)) { waiting.get(id)(res); waiting.delete(id); } };
+if (!LOCAL && !ANDROID) {
   window.addEventListener('message', e => {
     if (e.source !== parent || !String(e.origin).startsWith('chrome-extension:')) return;
     const d = e.data || {};
@@ -63,10 +66,12 @@ let min = 50, str = 1, setSel = 0;
 
 const host = u => { try { return new URL(/^https?:/.test(u) ? u : 'https://' + u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
 function fav(entry, big) {
+  if (entry.startsWith('app:')) return `<span class="fav fapp" style="border-radius:${big ? 12 : 6}px;color:var(--dim)">${ic('apps', big ? 22 : 13)}</span>`;
   const h = host(entry.split('/')[0]);
   const letter = (h[0] || '?').toUpperCase();
   return `<span class="fav"><img src="https://www.google.com/s2/favicons?sz=${big ? 64 : 32}&domain=${encodeURIComponent(h)}" alt="" onerror="this.replaceWith(document.createTextNode('${letter}'))"></span>`;
 }
+const label = e => e.startsWith('app:') ? ((st && st.appNames && st.appNames[e]) || e.slice(4)) : e;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function shake(el) { el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
 
@@ -101,7 +106,7 @@ let first = true;
 function render() {
   if (first) { first = false; if (st.locked) go(0); }
   document.title = st.locked ? '籠城中' : '籠城';
-  if (!LOCAL) parent.postMessage({ rojo: 'title', title: document.title }, '*');
+  if (!LOCAL && !ANDROID) parent.postMessage({ rojo: 'title', title: document.title }, '*');
   renderTop();
   renderRing();
   renderShelves();
@@ -131,13 +136,27 @@ function openList() {
     const L = (sh.levels && sh.levels[st.device]) || [1, 1, 0];
     const snapSh = st.locked && st.lockSnap ? st.lockSnap.shelves.find(x => x.id === sh.id) : null;
     const LS = snapSh ? (snapSh.levels[st.device] || L) : L;
-    if (L[idx] === 1 && LS[idx] === 1) for (const e of sh.sites) out.push(e);
+    if (L[idx] === 1 && LS[idx] === 1) for (const e of sh.sites) if (st.device === 'phone' || !e.startsWith('app:')) out.push(e);
   }
   for (const x of st.exceptions || []) out.push(x);
   return [...new Set(out)];
 }
 
+function renderSetup() {
+  const box = $('#setup');
+  if (!st.setup || st.setup.ok) { box.style.display = 'none'; return; }
+  box.style.display = '';
+  const S = st.setup;
+  const sh = S.shizuku === 'ready';
+  const row = (ok, icn, act) => `<button class="win" data-a="${act}" style="justify-content:space-between"><span style="display:flex;gap:10px;align-items:center">${ic(icn, 20)}</span><span style="color:${ok ? '#7fd3a6' : 'var(--red)'}">${ic(ok ? 'check' : 'x', 20)}</span></button>`;
+  box.innerHTML = row(sh, 'shield-check', sh ? '' : (S.shizuku === 'noperm' ? 'requestShizuku' : 'openShizuku')) +
+    row(S.guard, 'eye', S.guard ? '' : 'openAccessibility') +
+    (S.pending ? row(false, 'refresh', 'retry') : '');
+  box.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { if (b.dataset.a) refresh({ type: b.dataset.a }); });
+}
+
 function renderRing() {
+  renderSetup();
   const L = st.locked;
   $('#pre').style.display = L ? 'none' : '';
   $('#inlock').style.display = L ? '' : 'none';
@@ -166,8 +185,8 @@ function renderRing() {
     $('#parked').innerHTML = st.parked.length ? `<button class="win" id="restore">${ic('folder-open', 18)}<span>${st.parked.length}</span></button>` : '';
     const rs = $('#restore'); if (rs) rs.onclick = () => refresh({ type: 'restoreParked' });
   } else {
-    $('#tiles').innerHTML = openList().map(e => `<button class="tile" data-u="${esc(e)}">${fav(e, 1)}<span class="t">${esc(e)}</span></button>`).join('');
-    $('#tiles').querySelectorAll('.tile').forEach(t => t.onclick = () => openUrl('https://' + t.dataset.u));
+    $('#tiles').innerHTML = openList().map(e => `<button class="tile" data-u="${esc(e)}">${fav(e, 1)}<span class="t">${esc(label(e))}</span></button>`).join('');
+    $('#tiles').querySelectorAll('.tile').forEach(t => t.onclick = () => t.dataset.u.startsWith('app:') ? send({ type: 'launch', pkg: t.dataset.u.slice(4) }) : openUrl('https://' + t.dataset.u));
     renderWins();
   }
   tick();
@@ -199,7 +218,7 @@ if (LOCAL) {
 }
 
 function openUrl(url) {
-  if (st && st.locked) send({ type: 'open', url });
+  if (ANDROID || (st && st.locked)) send({ type: 'open', url });
   else if (LOCAL) location.href = url;
   else parent.postMessage({ rojo: 'nav', url }, '*');
 }
@@ -226,9 +245,14 @@ function angleMin(e) {
 svg.addEventListener('pointerdown', e => {
   if (!st || st.locked) return;
   const m = angleMin(e);
-  if (m === null) { refresh({ type: 'start', minutes: min, strength: str }); return; }
+  if (m === null) { startLock(); return; }
   drag = true; svg.setPointerCapture(e.pointerId); setMin(m);
 });
+async function startLock() {
+  const r = await send({ type: 'start', minutes: min, strength: str });
+  if (r && r.err) { go(0); shake($('#setup') || svg); }
+  if (r && !r.error) { st = r; skew = st.now - Date.now(); render(); }
+}
 svg.addEventListener('pointermove', e => { if (drag) { const m = angleMin(e); if (m) setMin(m); } });
 svg.addEventListener('pointerup', () => drag = false);
 
@@ -260,12 +284,14 @@ function renderShelves() {
     if (!list.length) continue;
     box.insertAdjacentHTML('beforeend', `<div class="grp"><span style="color:${g.color}">${ic(g.icon, 16)}</span>${g.name}</div>`);
     for (const sh of list) {
+      const showApps = devSel === 'phone' || (devSel === 'all' && st.device === 'phone');
+      const items = sh.sites.filter(e => showApps || !e.startsWith('app:'));
       const now = cell(sh, lvSel);
       const row = document.createElement('div');
       row.className = 'row' + (now === 0 ? ' closed' : '') + (openShelf === sh.id ? ' open' : '');
-      row.innerHTML = `<div class="rh"><div class="nm">${esc(sh.name)}${differs(sh) ? '<span class="ov"></span>' : ''}</div><div class="chips">${sh.sites.slice(0, 8).map(e => fav(e)).join('')}</div><div class="dots"></div></div>
-        <div class="edit">${sh.sites.map(e => `<div class="site">${fav(e)}<span class="t">${esc(e)}</span><button class="x" data-e="${esc(e)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('')}
-        <form class="add"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button></form></div>`;
+      row.innerHTML = `<div class="rh"><div class="nm">${esc(sh.name)}${differs(sh) ? '<span class="ov"></span>' : ''}</div><div class="chips">${items.slice(0, 8).map(e => fav(e)).join('')}</div><div class="dots"></div></div>
+        <div class="edit">${items.map(e => `<div class="site">${fav(e)}<span class="t">${esc(label(e))}</span><button class="x" data-e="${esc(e)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('')}
+        <form class="add"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button>${st.device === 'phone' ? `<button type="button" class="pick" aria-label="アプリ">${ic('apps', 18)}</button>` : ''}</form><div class="picker"></div></div>`;
       const dots = row.querySelector('.dots');
       [0, 1, 2].forEach(i => {
         const v = cell(sh, i);
@@ -282,6 +308,8 @@ function renderShelves() {
       });
       row.querySelector('.rh').onclick = () => { openShelf = openShelf === sh.id ? null : sh.id; renderShelves(); };
       row.querySelectorAll('.x').forEach(x => x.onclick = () => refresh({ type: 'removeSite', id: sh.id, site: x.dataset.e }));
+      const pk = row.querySelector('.pick');
+      if (pk) pk.onclick = () => showPicker(row.querySelector('.picker'), sh.id);
       row.querySelector('form').onsubmit = e => {
         e.preventDefault();
         const inp = e.target.querySelector('input');
@@ -301,6 +329,23 @@ function renderShelves() {
     if (!/\./.test(inp.value)) { shake(inp); return; }
     refresh({ type: 'addException', url: inp.value });
   };
+}
+
+// スマホ：入っているアプリから選んで棚に入れる
+let appsCache = null;
+async function showPicker(box, id) {
+  if (box.childElementCount) { box.innerHTML = ''; return; }
+  if (!appsCache) appsCache = ((await send({ type: 'apps' })) || {}).apps || [];
+  const inAny = new Set(st.shelves.flatMap(x => x.sites));
+  box.innerHTML = `<div class="add"><input class="f" placeholder="${ic ? '' : ''}" autocomplete="off"></div><div class="plist"></div>`;
+  const draw = () => {
+    const f = box.querySelector('.f').value.trim().toLowerCase();
+    box.querySelector('.plist').innerHTML = appsCache.filter(a => !inAny.has('app:' + a.pkg) && (!f || a.name.toLowerCase().includes(f) || a.pkg.includes(f))).slice(0, 60)
+      .map(a => `<div class="site" data-p="${esc(a.pkg)}" style="cursor:pointer">${fav('app:' + a.pkg)}<span class="t">${esc(a.name)}</span>${ic('plus', 16)}</div>`).join('');
+    box.querySelectorAll('[data-p]').forEach(d => d.onclick = () => { appsCache = null; refresh({ type: 'addSite', id, site: 'app:' + d.dataset.p }); });
+  };
+  box.querySelector('.f').oninput = draw;
+  draw();
 }
 
 // ---- 予定 ----
@@ -356,10 +401,10 @@ function renderRecord() {
   if (st.sync.has && st.sync.ok) {
     conn.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;gap:8px;color:#7fd3a6">${ic('cloud', 20)}${ic('check', 18)}</div>`;
   } else {
-    conn.innerHTML = `<button class="rw" id="grab" style="margin-top:0">${ic('cloud', 20)}${ic('refresh', 16)}</button>
+    conn.innerHTML = `${st.device === 'phone' ? '<span id="grab"></span>' : `<button class="rw" id="grab" style="margin-top:0">${ic('cloud', 20)}${ic('refresh', 16)}</button>`}
       <form class="add" id="tok"><input type="password" placeholder="ghp_..." autocomplete="off"><button aria-label="保存">${ic('check', 18)}</button></form>
       <div class="msg ${st.sync.ok === false ? 'err' : ''}">${esc(st.sync.err || '')}</div>`;
-    $('#grab').onclick = () => { if (st.locked) { shake($('#grab')); return; } send({ type: 'connect' }); };
+    if (st.device !== 'phone') $('#grab').onclick = () => { if (st.locked) { shake($('#grab')); return; } send({ type: 'connect' }); };
     $('#tok').onsubmit = e => { e.preventDefault(); const v = e.target.querySelector('input').value.trim(); if (v) refresh({ type: 'setToken', token: v }); };
   }
 }

@@ -42,6 +42,14 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
+// 画面は PC の拡張機能と同じもの（extension/app.html）。オフライン用の控えとしてアプリにも入れる
+val copyUi by tasks.registering(Copy::class) {
+    from(rootProject.file("../extension")) { include("app.html", "app.js", "icons.js") }
+    into(layout.buildDirectory.dir("uiAssets/app"))
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("uiAssets"))
+tasks.named("preBuild") { dependsOn(copyUi) }
+
 dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

@@ -4,15 +4,24 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.AlarmClock
+import android.provider.MediaStore
+import android.provider.Settings
+import android.provider.Telephony
+import android.telecom.TelecomManager
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Calendar
 import java.util.concurrent.Executors
 
 /**
  * 籠城の本体。
- *  ・開始：禁止アプリ・ブラウザ・Playストアに「一時停止」をかける（Shizuku のシェル権限）
+ *  ・棚で「閉じる」になったアプリ（籠城中はブラウザと Playストアも）に一時停止をかける（Shizuku のシェル権限）
  *    → 一時停止は端末に保存されるので、再起動やセーフモードでも残る
- *  ・終了：ネットの時刻で確かめてから、かけた一時停止をすべて解く
+ *  ・ふだん閉じる棚のアプリは、籠城していないときも止める
+ *  ・終了はネットの時刻で確かめてから
  */
 object Lock {
     val exec = Executors.newSingleThreadExecutor()
@@ -20,26 +29,23 @@ object Lock {
     private const val MAX_MIN = 12 * 60
     private const val OFFLINE_GRACE = 6 * 3600_000L
     private const val RESUSPEND_EVERY = 2 * 60_000L
+    const val PASS_MIN = 15
+    private const val REWARD_RATE = 0.2
+    private const val REWARD_CAP = 120.0
 
     /** 籠城中はいつも開かせないもの（籠城を外す入口になるもの） */
     val ALWAYS_FORBIDDEN = setOf(
-        "com.android.settings",
-        "com.oplus.settings",
-        "com.coloros.settings",
+        "com.android.settings", "com.oplus.settings", "com.coloros.settings",
         "com.android.vending",
-        "com.android.packageinstaller",
-        "com.google.android.packageinstaller",
-        "com.coloros.safecenter",
-        "com.oplus.safecenter",
-        "com.android.permissioncontroller",
-        "com.google.android.permissioncontroller",
+        "com.android.packageinstaller", "com.google.android.packageinstaller",
+        "com.coloros.safecenter", "com.oplus.safecenter",
+        "com.android.permissioncontroller", "com.google.android.permissioncontroller",
         Shell.SHIZUKU_PKG
     )
 
     fun now(s: Store) = System.currentTimeMillis() + s.clockOffset
     fun isLocked(s: Store) = now(s) < s.lockUntil
 
-    /** ネットの時刻を取りにいく（端末の時計をずらしても解除されないように） */
     fun syncClock(s: Store): Boolean = try {
         val t0 = System.currentTimeMillis()
         val c = URL("https://www.google.com/generate_204").openConnection() as HttpURLConnection
@@ -49,9 +55,7 @@ object Lock {
         c.disconnect()
         val t1 = System.currentTimeMillis()
         if (server > 0) { s.clockOffset = server - (t0 + t1) / 2; true } else false
-    } catch (e: Exception) {
-        false
-    }
+    } catch (e: Exception) { false }
 
     /** https を開けるアプリ（ブラウザ）すべて */
     fun browsers(ctx: Context): Set<String> {
@@ -60,69 +64,144 @@ object Lock {
             .map { it.activityInfo.packageName }.toSet() - ctx.packageName
     }
 
-    fun targets(ctx: Context, s: Store): Set<String> =
-        (s.blockedApps + browsers(ctx) + "com.android.vending") - ctx.packageName - Shell.SHIZUKU_PKG
-
-    fun isForbidden(ctx: Context, s: Store, pkg: String): Boolean =
-        pkg != ctx.packageName && (pkg in ALWAYS_FORBIDDEN || pkg in s.blockedApps || pkg in browserCache(ctx))
-
-    private var browserList: Set<String>? = null
-    private var browserAt = 0L
-    private fun browserCache(ctx: Context): Set<String> {
-        val t = System.currentTimeMillis()
-        if (browserList == null || t - browserAt > 60_000) { browserList = browsers(ctx); browserAt = t }
-        return browserList!!
+    /** ホーム画面に出ているアプリ */
+    fun launcherApps(ctx: Context): Set<String> {
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return ctx.packageManager.queryIntentActivities(i, 0).map { it.activityInfo.packageName }.toSet() - ctx.packageName
     }
 
-    /** 籠城を始める。うまくいかなかった理由を返す（null なら成功） */
-    fun start(ctx: Context, minutes: Int): String? {
-        val s = Store(ctx)
-        if (!GuardService.running) return "ユーザー補助で「籠城の見張り」をオンにしてください"
-        if (!Shell.ready()) return "Shizuku が動いていないか、許可がありません"
-        syncClock(s)
-        val m = minutes.coerceIn(1, MAX_MIN)
-        val n = now(s)
-        val wasLocked = isLocked(s)
-        s.lockUntil = maxOf(s.lockUntil, n + m * 60_000L)   // 延ばせても縮められない
-        if (!wasLocked) s.lockStart = n
-        suspendAll(ctx, s)
-        return null
+    /** 強い籠城でも止めないもの（電話・メッセージ・カメラ・時計・キーボード・ホーム） */
+    fun essentials(ctx: Context): Set<String> {
+        val pm = ctx.packageManager
+        val out = mutableSetOf(ctx.packageName, Shell.SHIZUKU_PKG, "com.android.systemui")
+        fun res(i: Intent) = pm.queryIntentActivities(i, 0).forEach { out += it.activityInfo.packageName }
+        res(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+        res(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+        res(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+        res(Intent(Intent.ACTION_DIAL))
+        try { (ctx.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).defaultDialerPackage?.let { out += it } } catch (_: Exception) {}
+        try { Telephony.Sms.getDefaultSmsPackage(ctx)?.let { out += it } } catch (_: Exception) {}
+        try { Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.substringBefore('/')?.let { out += it } } catch (_: Exception) {}
+        return out
     }
 
-    fun suspendAll(ctx: Context, s: Store) {
-        val done = s.suspended.toMutableSet()
-        for (pkg in targets(ctx, s)) if (Shell.suspend(pkg)) done += pkg
-        s.suspended = done
+    private var cache: Pair<Long, Set<String>>? = null
+    /** いま止めておくべきアプリ */
+    fun desired(ctx: Context, s: Store): Set<String> {
+        val c = Policy.compute(s)
+        val out = mutableSetOf<String>()
+        for ((e, v) in c.st) if (e.startsWith("app:") && v == 0) out += e.removePrefix("app:")
+        if (c.locked) { out += browsers(ctx); out += "com.android.vending" }
+        if (c.strong) {
+            val open = c.st.filter { it.key.startsWith("app:") && it.value == 1 }.keys.map { it.removePrefix("app:") }.toSet()
+            out += launcherApps(ctx) - open
+        }
+        val keep = essentials(ctx)
+        val res = out - keep
+        cache = System.currentTimeMillis() to res
+        return res
+    }
+
+    fun isForbidden(ctx: Context, s: Store, pkg: String): Boolean {
+        if (pkg == ctx.packageName) return false
+        if (pkg in ALWAYS_FORBIDDEN) return true
+        val c = cache
+        val set = if (c != null && System.currentTimeMillis() - c.first < 30_000) c.second else desired(ctx, s)
+        return pkg in set
+    }
+
+    /** 止めるべきものを止め、外すべきものを外す */
+    fun reconcile(ctx: Context, s: Store) {
+        if (!Shell.ready()) { s.pending = s.suspended.isNotEmpty() && !isLocked(s); return }
+        val want = desired(ctx, s)
+        val have = s.suspended
+        val now = have.toMutableSet()
+        for (p in want - have) if (Shell.suspend(p)) now += p
+        val failed = mutableSetOf<String>()
+        for (p in have - want) if (Shell.unsuspend(p)) now -= p else failed += p
+        s.suspended = now
+        s.pending = failed.isNotEmpty()
         s.lastResuspend = System.currentTimeMillis()
     }
 
-    fun unsuspendAll(s: Store): Boolean {
-        if (!Shell.ready()) return false
-        val left = s.suspended.filterNot { Shell.unsuspend(it) }.toSet()
-        s.suspended = left
-        s.pending = left.isNotEmpty()
-        return left.isEmpty()
+    /** 籠城を始める。うまくいかなかった理由を返す（null なら成功） */
+    fun start(ctx: Context, minutes: Int, strength: Int): String? {
+        val s = Store(ctx)
+        if (!GuardService.running && !Revive.ensureGuard(ctx)) return "guard"
+        if (!Shell.ready()) return "shizuku"
+        syncClock(s)
+        settleReward(s)
+        val m = minutes.coerceIn(1, MAX_MIN)
+        val n = now(s)
+        val was = isLocked(s)
+        s.lockUntil = maxOf(s.lockUntil, n + m * 60_000L)          // 延ばせても縮められない
+        if (!was) {
+            s.lockStart = n
+            s.strength = if (strength == 2) 2 else 1
+            val cur = s.settings
+            s.lockSnap = JSONObject().put("shelves", cur.optJSONArray("shelves")).put("exceptions", cur.optJSONArray("exceptions") ?: JSONArray())
+        } else if (strength == 2) s.strength = 2                     // 強めることはできても弱められない
+        s.reward = s.reward.put("on", false)
+        s.passes = JSONObject()
+        reconcile(ctx, s)
+        return null
     }
 
-    /** 定期的に呼ぶ：終了の判定・解除のやり直し・一時停止のかけ直し */
+    private fun endLock(ctx: Context, s: Store) {
+        val mins = maxOf(0.0, (s.lockUntil - s.lockStart) / 60_000.0)
+        val rw = s.reward
+        s.reward = rw.put("bal", minOf(REWARD_CAP, rw.optDouble("bal", 0.0) + mins * REWARD_RATE))
+        val st = s.stats
+        val locks = st.optJSONArray("locks") ?: JSONArray()
+        locks.put(JSONObject().put("start", s.lockStart).put("end", s.lockUntil).put("str", s.strength))
+        while (locks.length() > 200) locks.remove(0)
+        s.stats = st.put("locks", locks)
+        s.lockUntil = 0; s.lockStart = 0; s.lockSnap = null
+        reconcile(ctx, s)
+    }
+
+    fun settleReward(s: Store) {
+        val r = s.reward
+        if (!r.optBoolean("on")) return
+        val used = maxOf(0.0, (System.currentTimeMillis() - r.optLong("at")) / 60_000.0)
+        val bal = maxOf(0.0, r.optDouble("bal", 0.0) - used)
+        s.reward = JSONObject().put("bal", bal).put("on", bal > 0 && !isLocked(s)).put("at", System.currentTimeMillis())
+    }
+
+    /** 予定（決めた曜日と時間に、自動で籠城） */
+    private fun checkPlans(ctx: Context, s: Store) {
+        val cal = Calendar.getInstance().apply { timeInMillis = now(s) }
+        val day = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7     // 月=0
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val plans = s.settings.optJSONArray("plans") ?: return
+        for (i in 0 until plans.length()) {
+            val p = plans.getJSONObject(i)
+            if (p.optJSONArray("dv")?.optInt(2) != 1 || p.optJSONArray("days")?.optInt(day) != 1) continue
+            fun toMin(t: String) = t.split(":").let { it[0].toInt() * 60 + (it.getOrNull(1)?.toIntOrNull() ?: 0) }
+            val a = try { toMin(p.optString("from")) } catch (e: Exception) { continue }
+            val b = try { toMin(p.optString("to")) } catch (e: Exception) { continue }
+            if (b <= a || nowMin < a || nowMin >= b) continue
+            val end = (cal.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, b / 60); set(Calendar.MINUTE, b % 60); set(Calendar.SECOND, 0) }
+            val str = p.optInt("str", 1)
+            if (isLocked(s) && s.lockUntil >= end.timeInMillis - 60_000 && s.strength >= str) continue
+            start(ctx, ((end.timeInMillis - now(s)) / 60_000 + 1).toInt(), str)
+            return
+        }
+    }
+
+    /** 定期的に呼ぶ：終了の判定・予定・止め直し・同期 */
     fun tick(ctx: Context) {
         val s = Store(ctx)
-        if (s.lockUntil == 0L) {
-            if (s.pending || s.suspended.isNotEmpty()) unsuspendAll(s)
-            return
-        }
-        if (now(s) >= s.lockUntil) {
+        if (s.lockUntil != 0L && now(s) >= s.lockUntil) {
             val ok = syncClock(s)
             val offlineTooLong = System.currentTimeMillis() > s.lockUntil + OFFLINE_GRACE
-            if (now(s) >= s.lockUntil && (ok || offlineTooLong)) {
-                s.lockUntil = 0; s.lockStart = 0; s.pending = true
-                unsuspendAll(s)
-            }
-            return
+            if (now(s) >= s.lockUntil && (ok || offlineTooLong)) endLock(ctx, s)
         }
-        // 籠城中：新しく入ったブラウザや追加した禁止アプリにも、一時停止をかけ直す
-        if (System.currentTimeMillis() - s.lastResuspend > RESUSPEND_EVERY && Shell.ready()) suspendAll(ctx, s)
+        settleReward(s)
+        checkPlans(ctx, s)
+        if (s.pending || System.currentTimeMillis() - s.lastResuspend > RESUSPEND_EVERY) reconcile(ctx, s)
+        if (s.token.isNotEmpty() && System.currentTimeMillis() - s.lastPull > 3 * 60_000) Sync.now(ctx)
     }
 
-    fun tickAsync(ctx: Context) = exec.execute { tick(ctx.applicationContext) }
+    fun tickAsync(ctx: Context) = exec.execute { try { tick(ctx.applicationContext) } catch (_: Throwable) {} }
 }

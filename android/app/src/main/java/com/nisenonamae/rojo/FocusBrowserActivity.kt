@@ -85,7 +85,7 @@ class FocusBrowserActivity : Activity() {
             }
 
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
-                if (blocked(r.url)) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                if (r.isForMainFrame && blocked(r.url)) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 return null
             }
         }
@@ -109,10 +109,13 @@ class FocusBrowserActivity : Activity() {
         web.loadUrl(url)
     }
 
+    private var comp: Pair<Long, Policy.Comp>? = null
     private fun blocked(u: Uri): Boolean {
         if (!Lock.isLocked(store)) return false
-        val host = (u.host ?: return false).lowercase()
-        return store.blocklist.any { d -> host == d || host.endsWith(".$d") }
+        val c0 = comp
+        val c = if (c0 != null && System.currentTimeMillis() - c0.first < 5000) c0.second
+                else Policy.compute(store).also { comp = System.currentTimeMillis() to it }
+        return Policy.urlState(u.toString(), c) == 0
     }
 
     private fun showBlocked(host: String) {
