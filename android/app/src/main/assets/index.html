@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>籠城</title>
+<style>
+  :root { --bg:#0d1117; --wall:#161c26; --wall2:#1d2532; --line:#2a3445; --text:#e8e4da; --dim:#8a93a3; --gold:#e0a83e; --gold2:#f3cf7a; --red:#e06a5a; --green:#6cc08b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; background:var(--bg); color:var(--text);
+    font-family:"Noto Sans JP","Hiragino Sans",system-ui,sans-serif; }
+  body { padding:28px 18px 60px; background:radial-gradient(ellipse at 50% -10%, rgba(224,168,62,.10), transparent 55%), var(--bg); min-height:100vh; }
+  .wrap { max-width:520px; margin:0 auto; }
+
+  .setup { display:none; background:var(--wall); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:22px; }
+  .setup.show { display:block; }
+  .step { display:flex; align-items:center; gap:10px; padding:8px 0; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--red); flex:none; }
+  .dot.ok { background:var(--green); }
+  .step span { flex:1; font-size:14px; }
+
+  .gate { position:relative; width:210px; height:210px; margin:4px auto 22px; }
+  .gate svg { width:100%; height:100%; transform:rotate(-90deg); }
+  .track { fill:none; stroke:var(--wall2); stroke-width:10; }
+  .arc { fill:none; stroke:var(--gold); stroke-width:10; stroke-linecap:round; transition:stroke-dashoffset 1s linear; }
+  body:not(.locked) .arc { stroke:var(--line); }
+  .center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .kanji { font-size:14px; letter-spacing:.5em; margin-right:-.5em; color:var(--dim); }
+  .time { font-size:42px; font-weight:600; font-variant-numeric:tabular-nums; }
+  body:not(.locked) .time { color:var(--dim); font-size:34px; }
+
+  .start { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-bottom:24px; }
+  body.locked .start { display:none; }
+  .btn { padding:11px 16px; border-radius:12px; border:1px solid var(--line); background:var(--wall2); color:var(--text); font-size:15px; }
+  .btn.main { background:var(--gold); border-color:var(--gold); color:#1a1206; font-weight:600; }
+  .btn.small { padding:7px 12px; font-size:13px; }
+  .num { width:64px; padding:11px 8px; border-radius:12px; border:1px solid var(--line); background:var(--wall); color:var(--text); font-size:15px; text-align:center; }
+
+  .search input { width:100%; padding:15px 18px; font-size:16px; border-radius:14px; border:1px solid var(--line); background:var(--wall); color:var(--text); outline:none; }
+  .search input:focus { border-color:var(--gold); }
+  .tiles { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin:14px 0 4px; }
+  .tile { padding:15px 6px; border-radius:12px; background:var(--wall); border:1px solid var(--line); color:var(--text); font-size:14px; text-align:center; }
+  .tile:active { border-color:var(--gold); }
+
+  h2 { font-size:12px; letter-spacing:.3em; color:var(--dim); font-weight:500; margin:30px 0 10px; }
+  .filter { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--wall); color:var(--text); font-size:14px; margin-bottom:8px; }
+  .apps { border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .app { display:flex; align-items:center; padding:12px 14px; border-bottom:1px solid var(--line); background:var(--wall); }
+  .app:last-child { border-bottom:none; }
+  .app span { flex:1; font-size:15px; }
+  .app.on span { color:var(--gold2); }
+  .sw { width:44px; height:26px; border-radius:13px; background:var(--line); position:relative; flex:none; transition:background .15s; }
+  .sw::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:var(--text); transition:left .15s; }
+  .app.on .sw { background:var(--gold); }
+  .app.on .sw::after { left:21px; background:#1a1206; }
+  body.locked .app.on .sw { opacity:.5; }
+
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:6px 10px 6px 12px; border-radius:999px; background:var(--wall2); border:1px solid var(--line); font-size:13px; }
+  .chip b { font-weight:400; color:var(--dim); padding:0 2px; }
+  body.locked .chip b { display:none; }
+  .row { display:flex; gap:8px; }
+  .row input { flex:1; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--wall); color:var(--text); font-size:14px; }
+  textarea { width:100%; min-height:100px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--wall); color:var(--text); font-size:13px; font-family:inherit; margin-bottom:8px; }
+  body.locked .unlocked-only { display:none; }
+  .toast { position:fixed; left:50%; bottom:28px; transform:translateX(-50%); background:var(--wall2); border:1px solid var(--line); padding:10px 16px; border-radius:12px; font-size:14px; opacity:0; transition:opacity .2s; pointer-events:none; max-width:90%; }
+  .toast.show { opacity:1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="setup" id="setup">
+    <div class="step"><div class="dot" id="dShizuku"></div><span id="tShizuku">Shizuku</span><button class="btn small" id="bShizuku">開く</button></div>
+    <div class="step"><div class="dot" id="dGuard"></div><span>見張り（ユーザー補助）</span><button class="btn small" id="bGuard">オンにする</button></div>
+    <div class="step" id="pendingRow" style="display:none"><div class="dot"></div><span>解除待ち：Shizukuを起動すると解除</span><button class="btn small" id="bRetry">再試行</button></div>
+  </div>
+
+  <div class="gate">
+    <svg viewBox="0 0 120 120"><circle class="track" cx="60" cy="60" r="52"/><circle class="arc" id="arc" cx="60" cy="60" r="52"/></svg>
+    <div class="center"><div class="kanji" id="label">開門</div><div class="time" id="time">—</div></div>
+  </div>
+
+  <div class="start">
+    <button class="btn" data-min="2">2分（試し）</button>
+    <button class="btn main" data-min="25">25分</button>
+    <button class="btn main" data-min="50">50分</button>
+    <button class="btn main" data-min="90">90分</button>
+    <input class="num" id="customMin" type="number" inputmode="numeric" placeholder="分">
+    <button class="btn" id="customGo">籠城</button>
+  </div>
+
+  <form class="search" id="searchForm"><input id="q" autocomplete="off" placeholder="集中ブラウザで 検索 / URL"></form>
+  <div class="tiles" id="tiles"></div>
+
+  <h2>止めるアプリ</h2>
+  <input class="filter" id="appFilter" placeholder="アプリを探す">
+  <div class="apps" id="apps"></div>
+
+  <h2>閉門サイト</h2>
+  <div class="chips" id="chips"></div>
+  <form class="row" id="addForm"><input id="addDomain" placeholder="例：reddit.com" autocomplete="off"><button class="btn small">閉じる</button></form>
+
+  <div class="unlocked-only">
+    <h2>出撃先</h2>
+    <textarea id="sitesText" spellcheck="false"></textarea>
+    <button class="btn small" id="saveSites" type="button">保存</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const R = window.Rojo;
+const $ = s => document.querySelector(s);
+const CIRC = 2 * Math.PI * 52;
+const arc = $('#arc'); arc.style.strokeDasharray = CIRC;
+let st = null, skew = 0, apps = [];
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600);
+}
+function fmt(ms) {
+  const t = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  const p = n => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
+}
+
+function refresh() {
+  st = JSON.parse(R.status());
+  skew = st.now - Date.now();
+  document.body.classList.toggle('locked', st.locked);
+  $('#label').textContent = st.locked ? '籠城中' : '開門';
+
+  // 準備
+  const shOk = st.shizuku === 'ready';
+  $('#dShizuku').classList.toggle('ok', shOk);
+  $('#tShizuku').textContent = shOk ? 'Shizuku' : st.shizuku === 'noperm' ? 'Shizuku：許可が必要' : (st.shizukuInstalled ? 'Shizuku：起動していない' : 'Shizuku：未インストール');
+  $('#bShizuku').textContent = st.shizuku === 'noperm' ? '許可する' : '開く';
+  $('#bShizuku').style.display = shOk ? 'none' : '';
+  $('#dGuard').classList.toggle('ok', st.guard);
+  $('#bGuard').style.display = st.guard ? 'none' : '';
+  $('#pendingRow').style.display = st.pending ? '' : 'none';
+  $('#setup').classList.toggle('show', !shOk || !st.guard || st.pending);
+
+  // 出撃先・閉門サイト
+  const sites = JSON.parse(R.sites());
+  $('#tiles').replaceChildren(...sites.map(s => {
+    const b = document.createElement('button'); b.className = 'tile'; b.textContent = s.name;
+    b.onclick = () => R.open(s.url); return b;
+  }));
+  const ta = $('#sitesText');
+  if (document.activeElement !== ta) ta.value = sites.map(s => `${s.name} ${s.url}`).join('\n');
+  renderChips();
+  renderAppsState();
+  tick();
+}
+
+function renderChips() {
+  $('#chips').replaceChildren(...JSON.parse(R.blocklist()).map(d => {
+    const c = document.createElement('span'); c.className = 'chip'; c.textContent = d;
+    const x = document.createElement('b'); x.textContent = '×';
+    x.onclick = () => { if (!R.removeBlock(d)) toast('籠城中は開けられません'); renderChips(); };
+    c.append(x); return c;
+  }));
+}
+
+// アプリの一覧（スクロール位置を保つため、作るのは最初と検索のときだけ）
+function loadApps() {
+  apps = JSON.parse(R.apps());
+  renderApps();
+}
+function renderApps() {
+  const f = $('#appFilter').value.trim().toLowerCase();
+  const list = apps.filter(a => !f || a.name.toLowerCase().includes(f) || a.pkg.includes(f));
+  $('#apps').replaceChildren(...list.map(a => {
+    const row = document.createElement('div'); row.className = 'app' + (a.blocked ? ' on' : ''); row.dataset.pkg = a.pkg;
+    const n = document.createElement('span'); n.textContent = a.name;
+    const sw = document.createElement('div'); sw.className = 'sw';
+    row.append(n, sw);
+    row.onclick = () => {
+      const on = !a.blocked;
+      if (!R.setApp(a.pkg, on)) { toast('籠城中は外せません'); return; }
+      a.blocked = on; row.classList.toggle('on', on);
+    };
+    return row;
+  }));
+}
+function renderAppsState() {
+  document.querySelectorAll('.app').forEach(r => {
+    const a = apps.find(x => x.pkg === r.dataset.pkg); if (a) r.classList.toggle('on', a.blocked);
+  });
+}
+
+function tick() {
+  if (!st) return;
+  if (st.locked) {
+    const left = st.lockUntil - (Date.now() + skew);
+    const total = Math.max(1, st.lockUntil - st.lockStart);
+    $('#time').textContent = fmt(left);
+    arc.style.strokeDashoffset = CIRC * (1 - Math.max(0, left) / total);
+    if (left <= 0) setTimeout(refresh, 3000);
+  } else {
+    $('#time').textContent = '—';
+    arc.style.strokeDashoffset = 0;
+  }
+}
+setInterval(tick, 1000);
+
+window.onStart = err => { if (err) toast(err); else toast('籠城開始'); refresh(); };
+document.querySelectorAll('.start [data-min]').forEach(b => b.onclick = () => R.start(Number(b.dataset.min)));
+$('#customGo').onclick = () => { const n = Number($('#customMin').value); if (n > 0) R.start(n); };
+
+$('#searchForm').onsubmit = e => {
+  e.preventDefault(); const v = $('#q').value.trim(); if (!v) return;
+  $('#q').value = ''; $('#q').blur(); R.open(v);
+};
+$('#addForm').onsubmit = e => {
+  e.preventDefault(); const d = $('#addDomain').value.trim(); if (!d) return;
+  $('#addDomain').value = ''; R.addBlock(d); renderChips();
+};
+$('#saveSites').onclick = () => {
+  const sites = $('#sitesText').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+    const i = l.lastIndexOf(' ');
+    let url = i > 0 ? l.slice(i + 1) : l; const name = i > 0 ? l.slice(0, i) : l;
+    if (!/^https?:\/\//.test(url)) url = 'https://' + url;
+    return { name, url };
+  });
+  if (R.setSites(JSON.stringify(sites))) toast('保存しました'); refresh();
+};
+$('#appFilter').oninput = renderApps;
+$('#bShizuku').onclick = () => st.shizuku === 'noperm' ? R.requestShizuku() : R.openShizuku();
+$('#bGuard').onclick = () => R.openAccessibility();
+$('#bRetry').onclick = () => { R.retry(); setTimeout(refresh, 1500); };
+
+loadApps();
+refresh();
+</script>
+</body>
+</html>

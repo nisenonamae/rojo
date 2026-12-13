@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="guard_desc">籠城中に、禁止したアプリや、籠城を外す画面（設定・アンインストール・電源メニューなど）を開かせないための見張りです。画面の内容は端末の外に送りません。</string>
+</resources>
