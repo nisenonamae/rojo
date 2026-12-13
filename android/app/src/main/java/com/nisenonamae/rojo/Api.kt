@@ -121,6 +121,11 @@ object Api {
                 for ((pkg, name) in list) a.put(JSONObject().put("pkg", pkg).put("name", name))
                 return JSONObject().put("apps", a)
             }
+            "connect" -> if (!locked) {      // スマホの Chrome に残っている、ほかのアプリのトークンを借りる
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://nisenonamae.github.io/rojo/extension/app.html?give=android"))
+                try { ctx.startActivity(Intent(i).setPackage("com.android.chrome").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                catch (e: Exception) { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
             "requestShizuku" -> Shell.requestPermission()
             "openShizuku" -> {
                 val launch = ctx.packageManager.getLaunchIntentForPackage(Shell.SHIZUKU_PKG)

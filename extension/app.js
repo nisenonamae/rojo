@@ -10,12 +10,22 @@ const ANDROID = !LOCAL && typeof window.RojoA !== 'undefined';   // スマホの
 // ---- つなぐ（他のアプリと同じトークンを借りる）----
 // 拡張機能から ?grab=拡張機能のID で開かれる。このページは他のアプリと同じ場所（nisenonamae.github.io）にあるので、
 // それらが保存したつなぎ方を読める。読んだトークンは拡張機能に渡すだけで、どこにも書き出さない
-if (!LOCAL && params.get('grab') && window.top === window) {
+function findToken() {
   const keys = ['roadmap-conn', 'sho-conn', 'kenseiin-conn', 'hyogikai-conn', 'kakushin-conn'];
-  let token = '';
   for (const k of keys) {
-    try { const c = JSON.parse(localStorage.getItem(k) || 'null'); if (c && c.token) { token = c.token; break; } } catch (e) {}
+    try { const c = JSON.parse(localStorage.getItem(k) || 'null'); if (c && c.token) return c.token; } catch (e) {}
   }
+  return '';
+}
+// スマホ：Chrome で開かれたら、トークンを籠城のアプリに渡す（アプリから ?give=android で開く）
+if (params.get('give') === 'android' && window.top === window && typeof window.RojoA === 'undefined') {
+  const token = findToken();
+  document.body.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:${token ? '#7fd3a6' : '#e06a5a'}">${ic(token ? 'check' : 'cloud-off', 56)}</div>`;
+  if (token) location.href = `intent://set#Intent;scheme=rojo;package=com.nisenonamae.rojo;S.token=${encodeURIComponent(token)};end`;
+  throw new Error('give');
+}
+if (!LOCAL && params.get('grab') && window.top === window) {
+  const token = findToken();
   document.body.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-size:40px" id="r"></div>`;
   const r = document.getElementById('r');
   if (!token) { r.innerHTML = ic('cloud-off', 56); r.style.color = '#e06a5a'; }
@@ -489,10 +499,10 @@ function renderRecord() {
   if (st.sync.has && st.sync.ok) {
     conn.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;gap:8px;color:#7fd3a6">${ic('cloud', 20)}${ic('check', 18)}</div>`;
   } else {
-    conn.innerHTML = `${st.device === 'phone' ? '<span id="grab"></span>' : `<button class="rw" id="grab" style="margin-top:0">${ic('cloud', 20)}${ic('refresh', 16)}</button>`}
+    conn.innerHTML = `<button class="rw" id="grab" style="margin-top:0">${ic('cloud', 20)}${ic('refresh', 16)}</button>
       <form class="add" id="tok"><input type="password" placeholder="ghp_..." autocomplete="off"><button aria-label="保存">${ic('check', 18)}</button></form>
       <div class="msg ${st.sync.ok === false ? 'err' : ''}">${esc(st.sync.err || '')}</div>`;
-    if (st.device !== 'phone') $('#grab').onclick = () => { if (st.locked) { shake($('#grab')); return; } send({ type: 'connect' }); };
+    $('#grab').onclick = () => { if (st.locked) { shake($('#grab')); return; } send({ type: 'connect' }); };
     $('#tok').onsubmit = e => { e.preventDefault(); const v = e.target.querySelector('input').value.trim(); if (v) refresh({ type: 'setToken', token: v }); };
   }
 }

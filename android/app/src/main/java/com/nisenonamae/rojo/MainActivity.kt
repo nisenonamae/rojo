@@ -1,6 +1,8 @@
 package com.nisenonamae.rojo
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -69,6 +71,19 @@ class MainActivity : Activity() {
         Shizuku.addRequestPermissionResultListener(permListener)
         Shizuku.addBinderReceivedListenerSticky(binderListener)
         Api.onChange = { js("window.refresh && refresh()") }    // ほかの端末で設定が変わったら、すぐ描き直す
+        takeToken(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeToken(intent)
+    }
+
+    /** スマホの Chrome から渡されたトークンを保存して、すぐ同期する */
+    private fun takeToken(i: Intent?) {
+        val t = i?.getStringExtra("token")?.trim() ?: return
+        if (t.isEmpty()) return
+        Lock.exec.execute { val s = Store(this); s.token = t; s.syncOk = -1; Sync.later(this); js("window.refresh && refresh()") }
     }
 
     private fun fallback() {
