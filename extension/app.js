@@ -116,12 +116,23 @@ function render() {
 }
 
 // ---- 輪 ----
-const C = 603.2, LAP = 120, MAXM = 720;   // 輪1周で2時間。何周でも回せて、12時間まで
+const C = 603.2, MAXM = LOCK_MAX_MIN;   // 24時間まで
+let LAP = 120;                           // 輪1周の長さ。「分」を押すと 2時間 ⇄ 24時間 を切り替える
 function dial(f) {
   $('#arc').style.strokeDashoffset = C * (1 - Math.max(0, Math.min(1, f)));
   const a = f * 2 * Math.PI - Math.PI / 2;
   $('#knob').setAttribute('cx', 120 + Math.cos(a) * 96);
   $('#knob').setAttribute('cy', 120 + Math.sin(a) * 96);
+}
+function stepOf() { return LAP === 120 ? 5 : 30; }
+function hourTicks() {
+  const g = $('#hticks');
+  g.innerHTML = '';
+  if (LAP === 120) return;
+  for (let i = 0; i < 24; i++) {
+    const a = i / 24 * 2 * Math.PI - Math.PI / 2, r1 = i % 6 ? 80 : 75;
+    g.insertAdjacentHTML('beforeend', `<line x1="${120 + Math.cos(a) * r1}" y1="${120 + Math.sin(a) * r1}" x2="${120 + Math.cos(a) * 85}" y2="${120 + Math.sin(a) * 85}" stroke="#3a4352" stroke-width="${i % 6 ? 1.5 : 2.5}"/>`);
+  }
 }
 function setMin(m) {
   min = Math.max(5, Math.min(MAXM, m));
@@ -268,11 +279,16 @@ function dragTo(a) {
   if (prevA < LAP * 0.25 && a > LAP * 0.75) lap--;          // 反時計回りに戻った
   prevA = a;
   if (lap < 0) lap = 0;
-  if (lap * LAP + a > MAXM) lap = Math.floor(MAXM / LAP) - 1;
-  setMin(Math.round((lap * LAP + a) / 5) * 5);
+  if (lap * LAP + a > MAXM) lap = Math.max(0, Math.ceil(MAXM / LAP) - 1);
+  setMin(Math.round((lap * LAP + a) / stepOf()) * stepOf());
 }
 svg.addEventListener('pointerdown', e => {
   if (!st || st.locked) return;
+  if (e.target && e.target.id === 'unit') {          // 「分 / 時間」を押すと、輪1周の長さを切り替える
+    LAP = LAP === 120 ? 1440 : 120;
+    hourTicks(); setMin(min);
+    return;
+  }
   const a = angleMin(e);
   if (a === null) { startLock(); return; }
   lap = Math.max(0, Math.round((min - a) / LAP));
@@ -390,11 +406,31 @@ async function showPicker(box, id) {
 }
 
 // ---- 予定 ----
+// 決まり（rules.js）：1つの予定は12時間まで・日をまたがない・1日に合わせて16時間まで
 const WD = '月火水木金土日'.split('');
-function savePlans(plans) { refresh({ type: 'setPlans', plans }); }
-function renderPlans() {
+const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+function savePlans(plans, card) {
+  if (planProblem(plans)) { shake(card || $('#plans')); renderPlans(true); return; }   // 決まりを破るなら変えない
+  st.plans = plans;
+  renderPlans(true);
+  refresh({ type: 'setPlans', plans });
+}
+function renderWeek() {
+  const dv = Math.max(0, DEVS.indexOf(st.device));
+  const plans = validPlans(st.plans || []);
+  $('#week').innerHTML = WD.map((w, d) => {
+    const segs = plans.filter(p => p.days[d] && p.dv[dv]).map(p => {
+      const a = planMin(p.from), b = planMin(p.to);
+      return `<i style="left:${a / 1440 * 100}%;width:${(b - a) / 1440 * 100}%;background:${p.str === 2 ? '#e06a5a' : '#e0a83e'}"></i>`;
+    }).join('');
+    return `<span>${w}</span><div class="wbar">${segs}</div>`;
+  }).join('');
+}
+function renderPlans(force) {
+  renderWeek();
   const box = $('#plans');
-  if (box.contains(document.activeElement)) return;   // 入力中は書き換えない
+  const act = document.activeElement;
+  if (!force && act && act.classList && act.classList.contains('tm') && box.contains(act)) return;   // 時刻を打っている最中だけ書き換えない
   const plans = JSON.parse(JSON.stringify(st.plans || []));
   box.innerHTML = '';
   plans.forEach((p, n) => {
@@ -406,11 +442,22 @@ function renderPlans() {
         <span style="flex:1"></span><button class="ib" data-a="del" aria-label="消す">${ic('trash', 18)}</button></div>
       <div style="display:flex;justify-content:space-between">${WD.map((w, i) => `<button class="wd ${p.days[i] ? 'on' : ''}" data-d="${i}">${w}</button>`).join('')}</div>
       <div style="display:flex;gap:12px;margin-top:10px">${DEVS.map((d, i) => `<button class="ib ${p.dv[i] ? 'on' : ''}" data-v="${i}" aria-label="${d}">${ic(DEV_IC[d], 20)}</button>`).join('')}</div>`;
-    c.querySelector('[data-a=str]').onclick = () => { p.str = p.str === 2 ? 1 : 2; savePlans(plans); };
-    c.querySelector('[data-a=del]').onclick = () => { plans.splice(n, 1); savePlans(plans); };
-    c.querySelectorAll('.tm').forEach(t => t.onchange = () => { p[t.dataset.a] = t.value; t.blur(); savePlans(plans); });
-    c.querySelectorAll('.wd').forEach(b => b.onclick = () => { p.days[+b.dataset.d] = p.days[+b.dataset.d] ? 0 : 1; savePlans(plans); });
-    c.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { p.dv[+b.dataset.v] = p.dv[+b.dataset.v] ? 0 : 1; savePlans(plans); });
+    c.querySelector('[data-a=str]').onclick = () => { p.str = p.str === 2 ? 1 : 2; savePlans(plans, c); };
+    c.querySelector('[data-a=del]').onclick = () => { plans.splice(n, 1); savePlans(plans, c); };
+    c.querySelectorAll('.tm').forEach(t => t.onchange = () => {
+      const v = planMin(t.value);
+      if (isNaN(v)) return;
+      p[t.dataset.a] = t.value;
+      // 始まりと終わりが逆になったら、もう片方を1時間ずらして直す
+      if (planMin(p.to) <= planMin(p.from)) {
+        if (t.dataset.a === 'from') p.to = hm(Math.min(1439, v + 60));
+        else p.from = hm(Math.max(0, v - 60));
+      }
+      t.blur();
+      savePlans(plans, c);
+    });
+    c.querySelectorAll('.wd').forEach(b => b.onclick = () => { p.days[+b.dataset.d] = p.days[+b.dataset.d] ? 0 : 1; savePlans(plans, c); });
+    c.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { p.dv[+b.dataset.v] = p.dv[+b.dataset.v] ? 0 : 1; savePlans(plans, c); });
     box.append(c);
   });
 }
@@ -418,7 +465,7 @@ $('#addplan').innerHTML = ic('plus', 22);
 $('#addplan').onclick = () => {
   const plans = JSON.parse(JSON.stringify(st.plans || []));
   plans.push({ str: 1, from: '09:00', to: '12:00', days: [1, 1, 1, 1, 1, 0, 0], dv: [1, 1, 1] });
-  savePlans(plans);
+  savePlans(plans, $('#addplan'));
 };
 
 // ---- 記録 ----

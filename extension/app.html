@@ -25,6 +25,10 @@
   .dialwrap { display: flex; justify-content: center; margin: 4px 0 8px; }
   #dial { touch-action: none; cursor: pointer; user-select: none; -webkit-user-select: none; }
   #dial text { pointer-events: none; }
+  #dial #unit { pointer-events: auto; cursor: pointer; }
+  .week { display: grid; grid-template-columns: 22px 1fr; gap: 6px 8px; align-items: center; font-size: 11px; color: var(--mute); }
+  .wbar { position: relative; height: 10px; border-radius: 5px; background: var(--wall2); overflow: hidden; }
+  .wbar i { position: absolute; top: 0; bottom: 0; border-radius: 5px; }
   .seg { display: flex; background: var(--wall); border-radius: 14px; padding: 4px; gap: 4px; }
   .seg button { flex: 1; display: flex; justify-content: center; padding: 8px 0; border-radius: 10px; color: var(--dim); background: none; border: 0; cursor: pointer; }
   .seg button.on { background: var(--gold); color: #1a1204; }
@@ -106,6 +110,7 @@
           <text id="num" x="120" y="132" text-anchor="middle" font-size="46" fill="#e8e4da" font-weight="500">50</text>
           <text id="unit" x="120" y="160" text-anchor="middle" font-size="14" fill="#8a93a3">分</text>
           <g id="laps"></g>
+          <g id="hticks"></g>
         </svg>
       </div>
       <div id="pre">
@@ -135,6 +140,7 @@
 
     <!-- 予定 -->
     <div class="scr" id="s2">
+      <div class="card"><div class="week" id="week"></div></div>
       <div id="plans"></div>
       <button class="card addc" id="addplan"></button>
     </div>
@@ -157,6 +163,7 @@
   <div class="bn" id="bn"></div>
 </div>
 <script src="icons.js"></script>
+<script src="rules.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

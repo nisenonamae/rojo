@@ -26,7 +26,7 @@ import java.util.concurrent.Executors
 object Lock {
     val exec = Executors.newSingleThreadExecutor()
 
-    private const val MAX_MIN = 12 * 60          // 輪で選べるのも12時間まで
+    private const val MAX_MIN = Rules.LOCK_MAX_MIN   // 手で始める籠城は24時間まで
     private const val OFFLINE_GRACE = 6 * 3600_000L
     private const val RESUSPEND_EVERY = 2 * 60_000L
     const val PASS_MIN = 15
@@ -174,9 +174,8 @@ object Lock {
         val cal = Calendar.getInstance().apply { timeInMillis = now(s) }
         val day = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7     // 月=0
         val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        val plans = s.settings.optJSONArray("plans") ?: return
-        for (i in 0 until plans.length()) {
-            val p = plans.getJSONObject(i)
+        val plans = Rules.valid(s.settings.optJSONArray("plans"))     // 決まりを守る予定だけ使う
+        for (p in plans) {
             if (p.optJSONArray("dv")?.optInt(2) != 1 || p.optJSONArray("days")?.optInt(day) != 1) continue
             fun toMin(t: String) = t.split(":").let { it[0].toInt() * 60 + (it.getOrNull(1)?.toIntOrNull() ?: 0) }
             val a = try { toMin(p.optString("from")) } catch (e: Exception) { continue }

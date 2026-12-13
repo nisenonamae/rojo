@@ -4,9 +4,10 @@
 // ・閉じるのは Chrome 本体のルール（declarativeNetRequest）なので、この拡張機能を止めてもルールは残る
 // ・設定は GitHub（notion-daily の rojo/settings.json）で3台に配る。トークンはこの端末の中だけに置く
 
+importScripts('rules.js');   // 予定と籠城の長さの決まり（画面・スマホと共通）
 const LAUNCHER = chrome.runtime.getURL('shell.html');
 const WAIT_PAGE = chrome.runtime.getURL('wait.html');
-const MAX_LOCK_MIN = 12 * 60;          // 輪で選べるのも12時間まで          // 打ち間違いで閉じ込められないための上限
+const MAX_LOCK_MIN = LOCK_MAX_MIN;      // 打ち間違いで閉じ込められないための上限（24時間）          // 打ち間違いで閉じ込められないための上限
 const OFFLINE_GRACE = 6 * 3600e3;      // ネットにつながらないまま終了時刻を6時間過ぎたら解除
 const PASS_MIN = 15;                   // 10秒待ちを通ったら、そのサイトは15分開く
 const REWARD_RATE = 0.2;               // 籠城50分でごほうび10分
@@ -412,7 +413,7 @@ async function checkPlans() {
   const d = new Date(nowOf(s));
   const day = (d.getDay() + 6) % 7;          // 月=0
   const nowMin = d.getHours() * 60 + d.getMinutes();
-  for (const p of s.plans || []) {
+  for (const p of validPlans(s.plans)) {          // 決まりを守る予定だけ使う
     if (!p.dv || !p.dv[DEVS.indexOf(DEV)] || !p.days || !p.days[day]) continue;
     const toMin = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0); };
     const a = toMin(p.from), b = toMin(p.to);
@@ -689,7 +690,7 @@ async function handle(m, sender, later) {
         await changed({ exceptions: (s.exceptions || []).filter(x => x !== m.url) });
         break;
       case 'setPlans':
-        await changed({ plans: m.plans });
+        if (Array.isArray(m.plans) && !planProblem(m.plans)) await changed({ plans: m.plans });   // 決まりを破る予定は保存しない
         break;
       case 'setSets':
         await changed({ sets: m.sets });

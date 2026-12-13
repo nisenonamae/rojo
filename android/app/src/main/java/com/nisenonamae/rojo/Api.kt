@@ -99,7 +99,10 @@ object Api {
                 for (i in a.length() - 1 downTo 0) if (a.getString(i) == m.optString("url")) a.remove(i)
                 changed(ctx, s, o)
             }
-            "setPlans" -> { val o = s.settings; o.put("plans", m.optJSONArray("plans") ?: JSONArray()); changed(ctx, s, o) }
+            "setPlans" -> {
+                val plans = m.optJSONArray("plans") ?: JSONArray()
+                if (Rules.problem(Rules.list(plans)) == null) { val o = s.settings; o.put("plans", plans); changed(ctx, s, o) }   // 決まりを破る予定は保存しない
+            }
             "setSets" -> { val o = s.settings; o.put("sets", m.optJSONArray("sets") ?: JSONArray()); changed(ctx, s, o) }
             "reward" -> if (!locked) {
                 Lock.settleReward(s)
