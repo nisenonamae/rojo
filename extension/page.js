@@ -66,8 +66,38 @@ function render() {
   $('#parkedBox').style.display = st.parked.length ? '' : 'none';
   $('#parkedCount').textContent = `${st.parked.length} 件`;
 
+  renderOpenWindows();
   tick();
 }
+
+// 開いているページ（タブの代わり）。押すとその窓に切り替わる
+async function renderOpenWindows() {
+  if (!st || !st.locked) return;
+  const me = await chrome.windows.getCurrent();
+  const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
+  const items = [];
+  for (const w of wins) {
+    if (w.id === me.id) continue;
+    const t = (w.tabs || [])[0];
+    if (!t || !t.url || t.url.startsWith(chrome.runtime.getURL(''))) continue;
+    items.push({ w, t });
+  }
+  $('#openBox').classList.toggle('has', items.length > 0);
+  $('#openList').replaceChildren(...items.map(({ w, t }) => {
+    const b = document.createElement('button');
+    b.className = 'win';
+    if (t.favIconUrl && /^https?:/.test(t.favIconUrl)) {
+      const img = document.createElement('img'); img.src = t.favIconUrl; b.append(img);
+    }
+    const s = document.createElement('span'); s.textContent = t.title || t.url; b.append(s);
+    b.onclick = () => chrome.windows.update(w.id, { focused: true });
+    return b;
+  }));
+}
+chrome.windows.onCreated.addListener(() => setTimeout(renderOpenWindows, 800));
+chrome.windows.onRemoved.addListener(() => renderOpenWindows());
+chrome.tabs.onUpdated.addListener((id, info) => { if (info.title) renderOpenWindows(); });
+window.addEventListener('focus', renderOpenWindows);
 
 function tick() {
   if (!st) return;
