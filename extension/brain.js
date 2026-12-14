@@ -1,0 +1,176 @@
+// 籠城の頭脳（GitHub Pages から自動で届く。Chromebook でも入れ直し不要）
+// 受け持つもの：GitHub との設定の同期・三台同時・更新の合図・スマホのアプリ一覧
+// 本体へは頼むだけ。決まり（籠城は延ばすだけ・取り消しは3分以内・籠城中は緩めない）は本体が守る
+const SIGNAL = 'https://ntfy.sh/rojo-231d2d30e49a';
+const SETTINGS_PATH = 'rojo/settings.json';
+const LOCK_PATH = 'rojo/lock.json';
+const APPS_PATH = 'rojo/phone-apps.json';
+
+let callId = 0;
+const waiting = new Map();
+const core = msg => new Promise(res => {
+  const id = ++callId;
+  waiting.set(id, res);
+  parent.postMessage({ rojo: 'b-call', id, msg }, '*');
+  setTimeout(() => { if (waiting.has(id)) { waiting.delete(id); res({ error: 'timeout' }); } }, 20000);
+});
+window.addEventListener('message', e => {
+  if (e.source !== parent) return;
+  const d = e.data || {};
+  if (d.rojo === 'b-reply' && waiting.has(d.id)) { waiting.get(d.id)(d.res || {}); waiting.delete(d.id); }
+  if (d.rojo === 'b-event') onEvent(d.ev || {});
+});
+
+const b64enc = str => btoa(unescape(encodeURIComponent(str)));
+const b64dec = str => decodeURIComponent(escape(atob(String(str).replace(/\n/g, ''))));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const signal = msg => fetch(SIGNAL, { method: 'POST', body: msg }).catch(() => {});
+
+async function readFile(path) {
+  const r = await core({ type: 'b:gh', method: 'GET', path });
+  if (r.status === 404) return { data: null, sha: undefined };
+  if (r.status !== 200 || !r.json) throw new Error('GitHub ' + (r.status || r.error || '?'));
+  let data = null;
+  try { data = JSON.parse(b64dec(r.json.content)); } catch (e) {}
+  return { data, sha: r.json.sha };
+}
+async function writeFile(path, data, sha, message) {
+  const r = await core({ type: 'b:gh', method: 'PUT', path, body: { message, content: b64enc(JSON.stringify(data, null, 1)), sha } });
+  return r.status;
+}
+
+// ---- 設定の同期：項目ごとに比べて、新しいほうを残す ----
+let syncing = false, again = false, lastOk = 0, failed = false;
+async function syncNow(force) {
+  if (syncing) { again = true; return; }
+  syncing = true;
+  try {
+    let n = 0;
+    do { again = false; await syncOnce(force); } while (again && ++n < 4);
+  } finally { syncing = false; }
+}
+
+async function syncOnce(force) {
+  const st = await core({ type: 'b:get' });
+  if (!st || !st.hasToken) return;
+  try {
+    const { data: remote, sha } = await readFile(SETTINGS_PATH);
+    const cur = (await core({ type: 'b:get' })).settings;          // 取ってくる間に変わったかもしれないので、今のと比べる
+    const merged = remote && remote.shelves ? mergeSettings(cur, remote) : cur;
+    if (!sameSettings(merged, cur)) await core({ type: 'b:applySettings', settings: merged });
+    if (!remote || !remote.shelves || !sameSettings(merged, remote)) {
+      const code = await writeFile(SETTINGS_PATH, merged, sha, '籠城の設定');
+      if (code === 409 || code === 422) again = true;                   // 同時にほかの端末が書いた：取り直してやり直す
+      else if (code >= 300 || !code) throw new Error('GitHub ' + code);
+      else signal('sync');                                              // ほかの端末にすぐ知らせる
+    }
+    await pullPhoneApps(force || st.phoneAppsCount === 0 || Date.now() - st.appsPull > 5 * 60e3);
+    await pullShared();
+    lastOk = Date.now(); failed = false;
+    await core({ type: 'b:setLocal', sync: { ok: true, err: '' } });
+  } catch (e) {
+    failed = true;
+    await core({ type: 'b:setLocal', sync: { ok: false, err: String(e.message || e) } });
+  }
+}
+
+// ---- スマホのアプリ一覧 ----
+async function pullPhoneApps(need) {
+  if (!need) return;
+  try {
+    const { data } = await readFile(APPS_PATH);
+    if (data && Array.isArray(data.apps)) await core({ type: 'b:setLocal', phoneApps: data.apps });
+  } catch (e) {}
+}
+
+// ---- 三台同時：籠城を3台に広げる（終わる時刻は延ばすだけ）----
+async function writeShared(mutate) {
+  for (let i = 0; i < 3; i++) {
+    const { data, sha } = await readFile(LOCK_PATH);
+    const next = mutate(data || { until: 0, strength: 1, key: '', cancelUntil: 0, cancelled: [] });
+    if (!next) return;
+    const code = await writeFile(LOCK_PATH, next, sha, '籠城：三台同時');
+    if (code >= 200 && code < 300) { signal('lock'); return; }
+    if (code !== 409 && code !== 422) return;
+  }
+}
+async function pushShared(e, dev, now) {
+  await writeShared(r => {
+    const active = r.until > now;
+    if (active && r.until >= e.until && r.strength >= e.strength) return null;
+    const longer = !active || e.until >= r.until;
+    return {
+      until: active ? Math.max(r.until, e.until) : e.until,
+      strength: active ? Math.max(r.strength, e.strength) : e.strength,
+      key: longer ? e.key : r.key,
+      cancelUntil: longer ? e.cancelUntil : r.cancelUntil,
+      cancelled: (r.cancelled || []).slice(-20),
+      by: dev
+    };
+  });
+}
+async function pullShared() {
+  const { data: r } = await readFile(LOCK_PATH);
+  if (!r) return;
+  if ((r.cancelled || []).length) await core({ type: 'b:cancelled', keys: r.cancelled });
+  if (r.until) await core({ type: 'b:startShared', until: r.until, strength: r.strength, key: r.key, cancelUntil: r.cancelUntil });
+}
+
+// ---- 本体からの知らせ ----
+let pushTimer = null;
+async function onEvent(ev) {
+  const st = await core({ type: 'b:get' });
+  if (!st || !st.hasToken) return;
+  switch (ev.type) {
+    case 'changed':                 // 設定が変わった：少し待ってまとめて送る
+      clearTimeout(pushTimer);
+      pushTimer = setTimeout(() => syncNow(), 800);
+      break;
+    case 'syncNow':
+      syncNow(true);
+      break;
+    case 'apps':
+      pullPhoneApps(st.phoneAppsCount === 0 || Date.now() - st.appsPull > 60e3);
+      break;
+    case 'lockStarted':
+      try { await pushShared(ev.lock, st.device, st.now); } catch (e) {}
+      break;
+    case 'lockCancelled':
+      try {
+        await writeShared(r => {
+          const next = { ...r, cancelled: [...new Set([...(r.cancelled || []), ev.key])].slice(-20) };
+          if (r.key === ev.key) next.until = Math.min(r.until, ev.now);
+          return next;
+        });
+      } catch (e) {}
+      break;
+    case 'tick':                    // ふだんは3分ごと。失敗していたら毎分
+      if (failed || Date.now() - lastOk > 3 * 60e3) syncNow();
+      break;
+  }
+}
+
+// ---- 更新の合図（Claude やほかの端末から）----
+let ws = null;
+function listen() {
+  if (ws && ws.readyState <= 1) return;
+  try {
+    ws = new WebSocket(SIGNAL.replace('https://', 'wss://') + '/ws');
+    ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.event === 'message') onSignal(String(d.message || '').trim()); } catch (err) {} };
+    ws.onclose = () => { ws = null; setTimeout(listen, 5000); };
+  } catch (e) { ws = null; setTimeout(listen, 10000); }
+}
+async function onSignal(msg) {
+  if (msg === 'sync' || msg === 'lock' || msg === 'all') syncNow(true);
+  if (msg === 'ui' || msg === 'all') {
+    await core({ type: 'b:reloadScreens' });
+    parent.postMessage({ rojo: 'b-reload' }, '*');                     // 頭脳も新しくする
+  }
+  if (msg === 'pull' || msg === 'all') {
+    for (let i = 0; i < 24; i++) { await sleep(5000); await core({ type: 'b:selfUpdate' }); }   // Mac：見張り役が取ってきたら読み込み直す
+  }
+}
+
+listen();
+parent.postMessage({ rojo: 'b-ready' }, '*');
+setTimeout(() => syncNow(true), 1500);

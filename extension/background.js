@@ -18,7 +18,6 @@ const DEVS = ['mac', 'cb', 'phone'];
 const REPO = 'nisenonamae/notion-daily';
 const SETTINGS_PATH = 'rojo/settings.json';
 const CONN_ORIGIN = 'https://nisenonamae.github.io';
-const SIGNAL = 'https://ntfy.sh/rojo-231d2d30e49a';   // 更新の合図（中身は合図の名前だけ。誰が送っても「取りに行く」以上のことは起きない）
 
 // ---- はじめの棚（あとで自由に変えられる）----
 // levels: [ふだん, ふつうの籠城, 強い籠城]  1=開く 2=10秒待ち 0=閉じる
@@ -425,7 +424,7 @@ async function startLock(minutes, strength, meta) {
   scheduleEnd(s);
   reportLock(s);
   // 三台同時：ほかの端末にも広げる（ほかから来たものは送り返さない）
-  if (!meta.fromShared && extendsLock) setTimeout(() => pushSharedLock({ until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil }), 0);
+  if (!meta.fromShared && extendsLock) brainEvent({ type: 'lockStarted', lock: { until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil } });
   if (!(await findLauncher()) || !was) await openPopup(LAUNCHER);
   for (const w of wins) { try { await chrome.windows.remove(w.id); } catch (e) {} }
 }
@@ -450,9 +449,7 @@ async function checkPlans() {
   }
 }
 
-// ---- 設定の同期（GitHub）----
-const b64enc = str => btoa(unescape(encodeURIComponent(str)));
-const b64dec = str => decodeURIComponent(escape(atob(String(str).replace(/\n/g, ''))));
+// ---- 設定（GitHub への同期は頭脳が受け持つ）----
 const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'stamps', 'updatedAt'];
 const pickSettings = s => ({ shelves: s.shelves, exceptions: s.exceptions || [], sets: s.sets || [], plans: s.plans || [], stamps: s.stamps || {}, updatedAt: s.updatedAt || 0 });
 
@@ -466,7 +463,7 @@ async function gh(token, method, body, path) {
   return r;
 }
 
-let syncing = false, syncAgain = false, pushTimer = null;
+
 
 // 設定を書き換える処理は1つずつ順番に（同時に走ると、あとの書き込みが前のを消してしまう）
 let chain = Promise.resolve();
@@ -484,157 +481,107 @@ async function enforceTabs() {
     if (/^https?:/.test(u) && urlState(u, c) === 0) chrome.tabs.update(t.id, { url: LAUNCHER + '?b=1' }).catch(() => {});
   }
 }
-// スマホに入っているアプリの一覧（スマホが GitHub に置く）。PC からもスマホのアプリを棚に入れられるように
-async function pullPhoneApps(token, force) {
-  const s = await getState();
-  if (!force && (s.phoneApps || []).length && Date.now() - (s.appsPull || 0) < 5 * 60e3) return;
+// ==== 頭脳との窓口 ====
+// 同期・三台同時・合図・スマホのアプリ一覧などの「機能」は、頭脳（brain.js）が受け持つ。
+// 頭脳は GitHub Pages から自動で届き、見えない窓（offscreen.html）の中で動く。
+// 本体はここで頼みを受けるが、決まり（籠城は延ばすだけ・取り消しは3分以内・籠城中は緩めない）は本体が守る。
+const OFFSCREEN = chrome.runtime.getURL('offscreen.html');
+async function ensureBrain() {
   try {
-    const r = await gh(token, 'GET', null, 'rojo/phone-apps.json');
-    if (r.status === 200) {
-      const j = await r.json();
-      const d = JSON.parse(b64dec(j.content));
-      await chrome.storage.local.set({ phoneApps: d.apps || [], appsPull: Date.now() });
-    } else await chrome.storage.local.set({ appsPull: Date.now() });
+    if (chrome.runtime.getContexts) {
+      const ctx = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+      if (ctx.length) return;
+    }
+    await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['IFRAME_SCRIPTING'], justification: '同期と合図を受け持つ頭脳を動かす' });
   } catch (e) {}
 }
+const brainEvent = ev => chrome.runtime.sendMessage({ to: 'brain', ev }).catch(() => {});
 
-async function syncNow(force) {
-  if (syncing) { syncAgain = true; return; }     // 同期中に頼まれた分は、終わってからもう一度
-  syncing = true;
-  try {
-    let n = 0;
-    do { syncAgain = false; await syncOnce(force); } while (syncAgain && ++n < 4);
-  } finally { syncing = false; }
-}
-
-// ---- 三台同時：籠城を3台に広げる（notion-daily の rojo/lock.json）----
-// ・終わる時刻は延ばすことしかできない（取り消しは、予定で始まって3分以内のものだけ）
-const LOCK_PATH = 'rojo/lock.json';
-async function readShared(token) {
-  const r = await gh(token, 'GET', null, LOCK_PATH);
-  if (r.status === 404) return { data: null, sha: undefined };
-  if (r.status !== 200) throw new Error('GitHub ' + r.status);
-  const j = await r.json();
-  let data = null;
-  try { data = JSON.parse(b64dec(j.content)); } catch (e) {}
-  return { data, sha: j.sha };
-}
-async function writeShared(token, mutate) {
-  for (let i = 0; i < 3; i++) {
-    const { data, sha } = await readShared(token);
-    const next = mutate(data || { until: 0, strength: 1, key: '', cancelUntil: 0, cancelled: [] });
-    if (!next) return;
-    const p = await gh(token, 'PUT', { message: '籠城：三台同時', content: b64enc(JSON.stringify(next)), sha }, LOCK_PATH);
-    if (p.ok) { signal('lock'); return; }
-    if (p.status !== 409 && p.status !== 422) return;
-  }
-}
-async function pushSharedLock(e) {
-  const s = await getState();
-  if (!s.sync.token) return;
-  const now = nowOf(s);
-  try {
-    await writeShared(s.sync.token, r => {
-      const active = r.until > now;
-      if (active && r.until >= e.until && r.strength >= e.strength) return null;   // もう同じか長い
-      const longer = !active || e.until >= r.until;
-      return {
-        until: active ? Math.max(r.until, e.until) : e.until,
-        strength: active ? Math.max(r.strength, e.strength) : e.strength,
-        key: longer ? e.key : r.key,
-        cancelUntil: longer ? e.cancelUntil : r.cancelUntil,
-        cancelled: (r.cancelled || []).slice(-20),
-        by: DEV
-      };
-    });
-  } catch (err) {}
-}
-async function pullSharedLock(token) {
-  const { data: r } = await readShared(token);
-  if (!r) return;
-  await serial(async () => {
-    const s = await getState();
-    const now = nowOf(s);
-    const cancelled = [...new Set([...(s.cancelledKeys || []), ...(r.cancelled || [])])].slice(-30);
-    await chrome.storage.local.set({ cancelledKeys: cancelled });
-    // ほかの端末で取り消された予定の籠城（3分以内）は、ここでも終える
-    if (isLocked(s) && s.lockKey && cancelled.includes(s.lockKey) && now < (s.cancelUntil || 0) + 60e3) { await endLock(true); return; }
-    if (r.until > now && !(r.key && cancelled.includes(r.key)) && (!isLocked(s) || s.lockUntil < r.until - 30e3 || s.strength < r.strength)) {
-      await startLock(Math.ceil((r.until - now) / 60e3), r.strength, { key: r.key, cancelUntil: r.cancelUntil, fromShared: true });
-      await enforceTabs();
-      notifyUI();
-    }
-  });
-}
-
-async function syncOnce(force) {
-  const token = (await getState()).sync.token;
-  if (!token) return;
-  const setSync = patch => serial(async () => { const cur = await getState(); await chrome.storage.local.set({ sync: { ...cur.sync, ...patch, lastPull: Date.now() } }); });
-  try {
-    const r = await gh(token, 'GET');
-    let remote = null, sha;
-    if (r.status === 200) {
-      const j = await r.json();
-      sha = j.sha;
-      try { remote = JSON.parse(b64dec(j.content)); } catch (e) {}
-    } else if (r.status !== 404) {
-      throw new Error('GitHub ' + r.status);
-    }
-    // 取ってくる間に変わったかもしれないので、比べるのは「今の」設定と
-    // 項目ごとに比べて、新しいほうを残す（2台で別々に変えても両方残る）
-    let pushData = null;
-    await serial(async () => {
-      const cur = pickSettings(await getState());
-      const merged = remote && remote.shelves ? mergeSettings(cur, remote) : cur;
-      if (!sameSettings(merged, cur)) {
-        await chrome.storage.local.set(merged);
-        await applyRules();
-        await enforceTabs();
-        notifyUI();
-      }
-      if (!remote || !remote.shelves || !sameSettings(merged, remote)) pushData = merged;
-    });
-    if (pushData) {
-      const p = await gh(token, 'PUT', { message: '籠城の設定', content: b64enc(JSON.stringify(pushData, null, 1)), sha });
-      if (p.status === 409 || p.status === 422) syncAgain = true;        // 同時にほかの端末が書いた：取り直してやり直す
-      else if (!p.ok) throw new Error('GitHub ' + p.status);
-      else signal('sync');                                                 // ほかの端末にすぐ知らせる
-    }
-    await pullPhoneApps(token, force);
-    await pullSharedLock(token);
-    await setSync({ ok: true, err: '' });
-  } catch (e) {
-    await setSync({ ok: false, err: String(e.message || e) });
-  }
-  notifyUI();
-}
-
-// ---- 合図（Claude やほかの端末から「今すぐ更新して」）----
-// pull = 本体（Mac は git pull が届いたら読み込み直す） / ui = 画面を読み直す / sync = 設定を取りに行く / all = 全部
-let ws = null, wsPing = null;
-function listen() {
-  if (ws && ws.readyState <= 1) return;
-  try {
-    ws = new WebSocket(SIGNAL.replace('https://', 'wss://') + '/ws');
-    ws.onopen = () => { clearInterval(wsPing); wsPing = setInterval(() => { try { ws.send('{}'); } catch (e) {} }, 20000); };
-    ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.event === 'message') onSignal(String(d.message || '').trim()); } catch (err) {} };
-    ws.onclose = () => { clearInterval(wsPing); ws = null; };
-  } catch (e) { ws = null; }
-}
-async function onSignal(msg) {
-  if (msg === 'sync' || msg === 'all' || msg === 'lock') await syncNow(true);
-  if (msg === 'ui' || msg === 'all') await reloadScreens();
-  if (msg === 'pull' || msg === 'all') {
-    for (let i = 0; i < 24; i++) { await sleep(5000); await selfUpdate(); }   // Mac の見張り役が git pull したら読み込み直す
-  }
-}
 async function reloadScreens() {
   for (const t of await chrome.tabs.query({})) {
     if ((t.url || '').startsWith(LAUNCHER)) chrome.tabs.reload(t.id).catch(() => {});
   }
 }
-const signal = msg => fetch(SIGNAL, { method: 'POST', body: msg }).catch(() => {});
+
+const sanitizeSettings = o => ({
+  shelves: Array.isArray(o.shelves) ? o.shelves : [],
+  exceptions: Array.isArray(o.exceptions) ? o.exceptions : [],
+  sets: Array.isArray(o.sets) ? o.sets : [],
+  plans: Array.isArray(o.plans) ? o.plans : [],
+  stamps: o.stamps && typeof o.stamps === 'object' ? o.stamps : {},
+  updatedAt: Number(o.updatedAt) || 0
+});
+
+// 頭脳からの頼み（offscreen.html からだけ受ける）
+async function handleBrain(m) {
+  const s = await getState();
+  switch (m.type) {
+    case 'b:get':
+      return {
+        device: DEV, now: nowOf(s), locked: isLocked(s), hasToken: !!s.sync.token,
+        settings: pickSettings(s),
+        lock: { until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil },
+        cancelledKeys: s.cancelledKeys || [],
+        sync: { ok: s.sync.ok, lastPull: s.sync.lastPull || 0 },
+        appsPull: s.appsPull || 0, phoneAppsCount: (s.phoneApps || []).length
+      };
+    case 'b:gh': {                 // GitHub へのお使い。トークンは本体の中から出さない。触れるのは rojo/ の中だけ
+      if (!s.sync.token) return { status: 0 };
+      const path = String(m.path || '');
+      if (!/^rojo\/[\w.-]+\.json$/.test(path)) return { status: 403 };
+      try {
+        const r = await gh(s.sync.token, m.method === 'PUT' ? 'PUT' : 'GET', m.body, path);
+        let json = null;
+        try { json = await r.json(); } catch (e) {}
+        return { status: r.status, json };
+      } catch (e) { return { status: 0, error: String(e) }; }
+    }
+    case 'b:applySettings':        // 合わせた設定を入れる（籠城中は、始めたときの設定と閉じるほうを使うので緩まない）
+      await serial(async () => {
+        const cur = pickSettings(await getState());
+        const next = sanitizeSettings(m.settings || {});
+        if (!next.shelves.length || sameSettings(next, cur)) return;
+        await chrome.storage.local.set(next);
+        await applyRules();
+        await enforceTabs();
+        notifyUI();
+      });
+      return { ok: true };
+    case 'b:startShared':          // ほかの端末で始まった籠城をここでも（延ばすことしかできない・24時間まで）
+      await serial(async () => {
+        const st = await getState();
+        const now = nowOf(st);
+        const until = Math.min(Number(m.until) || 0, now + (MAX_LOCK_MIN + 1) * 60e3);
+        const str = m.strength === 2 ? 2 : 1;
+        if (until <= now) return;
+        if (m.key && (st.cancelledKeys || []).includes(m.key)) return;
+        if (isLocked(st) && st.lockUntil >= until - 30e3 && st.strength >= str) return;
+        await startLock(Math.ceil((until - now) / 60e3), str, { key: m.key || '', cancelUntil: Number(m.cancelUntil) || 0, fromShared: true });
+        await enforceTabs();
+        notifyUI();
+      });
+      return { ok: true };
+    case 'b:cancelled':            // ほかの端末で取り消された予定（取り消せるのは、予定で始まって3分以内の籠城だけ）
+      await serial(async () => {
+        const st = await getState();
+        const keys = [...new Set([...(st.cancelledKeys || []), ...(m.keys || []).map(String)])].slice(-30);
+        await chrome.storage.local.set({ cancelledKeys: keys });
+        if (isLocked(st) && st.lockKey && keys.includes(st.lockKey) && nowOf(st) < (st.cancelUntil || 0) + 60e3) await endLock(true);
+      });
+      return { ok: true };
+    case 'b:setLocal': {           // 頭脳が書けるのは、スマホのアプリ一覧と同期の結果だけ
+      const p = {};
+      if (Array.isArray(m.phoneApps)) { p.phoneApps = m.phoneApps; p.appsPull = Date.now(); }
+      if (m.sync) p.sync = { ...s.sync, ok: !!m.sync.ok, err: String(m.sync.err || ''), lastPull: Date.now() };
+      if (Object.keys(p).length) await chrome.storage.local.set(p);
+      if (m.sync || m.phoneApps) notifyUI();
+      return { ok: true };
+    }
+    case 'b:reloadScreens': await reloadScreens(); return { ok: true };
+    case 'b:selfUpdate': await selfUpdate(); return { ok: true };
+  }
+  return { error: 'unknown' };
+}
 
 async function changed(patch) {
   const s = await getState();
@@ -644,8 +591,7 @@ async function changed(patch) {
   await chrome.storage.local.set({ ...patch, stamps, updatedAt: now });
   await applyRules();
   await enforceTabs();
-  clearTimeout(pushTimer);
-  pushTimer = setTimeout(() => syncNow(), 800);
+  brainEvent({ type: 'changed' });                  // 頭脳が GitHub に送る
 }
 
 // ---- 画面へ返す状態 ----
@@ -699,7 +645,12 @@ function view(s) {
 
 // ---- 出撃ページとのやりとり ----
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
-  if (!m || m.type === 'state-changed') return;
+  if (!m || m.type === 'state-changed' || m.to) return;
+  if (String(m.type || '').startsWith('b:')) {             // 頭脳から（見えない窓からだけ受ける）
+    if (!sender.url || !sender.url.startsWith(OFFSCREEN)) return;
+    handleBrain(m).then(reply, e => reply({ error: String(e) }));
+    return true;
+  }
   (async () => {
     let after = null;
     const special = await serial(() => handle(m, sender, fn => { after = fn; }));
@@ -717,7 +668,7 @@ async function handle(m, sender, later) {
     const locked = isLocked(s);
     switch (m.type) {
       case 'status':
-        if (s.sync.token && Date.now() - (s.sync.lastPull || 0) > 60e3) setTimeout(() => syncNow(), 0);
+        if (s.sync.token && Date.now() - (s.sync.lastPull || 0) > 60e3) brainEvent({ type: 'syncNow' });
         break;
       case 'start':
         await startLock(m.minutes, m.strength);
@@ -790,11 +741,7 @@ async function handle(m, sender, later) {
           const key = s.lockKey;
           await chrome.storage.local.set({ cancelledKeys: [...(s.cancelledKeys || []), key].slice(-30) });
           await endLock(true);
-          if (s.sync.token) later(() => writeShared(s.sync.token, r => {
-            const next = { ...r, cancelled: [...new Set([...(r.cancelled || []), key])].slice(-20) };
-            if (r.key === key) next.until = Math.min(r.until, nowOf(s));
-            return next;
-          }).catch(() => {}));
+          brainEvent({ type: 'lockCancelled', key, now: nowOf(s) });
         }
         break;
       case 'setSets':
@@ -834,14 +781,15 @@ async function handle(m, sender, later) {
         break;
       case 'setToken':
         await chrome.storage.local.set({ sync: { ...s.sync, token: String(m.token || '').trim(), ok: null } });
-        later(() => syncNow(true));
+        brainEvent({ type: 'syncNow', force: true });
         break;
       case 'syncNow':
-        later(() => syncNow(true));
+        brainEvent({ type: 'syncNow', force: true });
         break;
       case 'apps':
-        if (s.sync.token) later(() => pullPhoneApps(s.sync.token, Date.now() - (s.appsPull || 0) > 60e3));
-        else return { apps: [] };
+        brainEvent({ type: 'apps' });
+        if ((s.phoneApps || []).length) return { apps: s.phoneApps };
+        later(async () => { for (let i = 0; i < 12 && !((await getState()).phoneApps || []).length; i++) await sleep(500); });
         break;
       case 'restoreParked':
         if (!locked && s.parked.length) {
@@ -863,7 +811,8 @@ chrome.runtime.onMessageExternal.addListener((m, sender, reply) => {
     if (!sender.url || !sender.url.startsWith(CONN_ORIGIN + '/') || m.type !== 'setToken' || !m.token) { reply({ ok: false }); return; }
     const s = await getState();
     await chrome.storage.local.set({ sync: { ...s.sync, token: String(m.token).trim(), ok: null } });
-    await syncNow();
+    brainEvent({ type: 'syncNow', force: true });
+    await sleep(4000);
     reply({ ok: (await getState()).sync.ok === true });
     if (sender.tab) setTimeout(() => chrome.tabs.remove(sender.tab.id).catch(() => {}), 1200);
   })();
@@ -884,22 +833,20 @@ async function selfUpdate() {
 }
 
 chrome.alarms.onAlarm.addListener(async a => {
-  listen();
+  await ensureBrain();
   await serial(() => evaluate());
   if (a.name === 'tick') {
     await serial(() => checkPlans());
-    const s = await getState();
-    // ふだんは3分ごと。失敗していたら毎分やり直す
-    if (s.sync.token && (s.sync.ok === false || Date.now() - (s.sync.lastPull || 0) > 3 * 60e3)) await syncNow();
+    brainEvent({ type: 'tick' });                  // 同期などは頭脳が決める
     selfUpdate();
   }
 });
 
 function boot() {
-  listen();
+  ensureBrain();
   chrome.alarms.create('tick', { periodInMinutes: 1 });
   evaluate().then(checkPlans).then(selfUpdate);
 }
-listen();
+ensureBrain();
 chrome.runtime.onStartup.addListener(boot);
 chrome.runtime.onInstalled.addListener(boot);
