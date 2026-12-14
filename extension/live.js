@@ -53,17 +53,14 @@ async function check(x) {
     } else if (x.p === 'youtube') {
       const r = await peek(`https://www.youtube.com/channel/${x.ch}/live`);
       const t = r ? r.text : '';
-      const at = Math.max(t.indexOf('"isLiveNow":true'), t.indexOf('"isLive":true'));
-      o.on = at >= 0 && !/"isUpcoming":true/.test(t.slice(Math.max(0, at - 3000), at + 3000));
+      // /live は、配信中ならその配信の視聴ページになる（していなければチャンネルのページ）
+      const main = (t.match(/"currentVideoEndpoint":\{[^{]*\{[^{]*\{[^}]*"url":"\/watch\?v=([\w-]{11})/) || [])[1] || '';
+      const upcoming = /"isUpcoming":true|"upcomingEventData"/.test(t.slice(0, 400000));
+      o.on = !!main && !upcoming;
       if (o.on) {
-        // 今の配信の動画：「配信中」の印のすぐ前にある動画の番号（なければ canonical）
-        const near = [...t.slice(Math.max(0, at - 4000), at + 200).matchAll(/"videoId":"([\w-]{11})"/g)].map(x => x[1]);
-        o.vid = near.pop() || (t.match(/watch\?v=([\w-]{11})"/) || [])[1] || '';
-        if (o.vid) {
-          const oe = await peek(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${o.vid}&format=json`);
-          try { o.title = JSON.parse(oe.text).title || ''; } catch (e) {}
-        }
-        if (o.vid) o.thumb = `https://i.ytimg.com/vi/${o.vid}/mqdefault_live.jpg?t=${Math.floor(Date.now() / 60000)}`;
+        o.vid = main;
+        o.title = decodeHtml(((t.match(/"playerOverlayVideoDetailsRenderer":\{"title":\{"simpleText":"((?:[^"\\]|\\.)*)"/) || [])[1] || '').replace(/\\u0026/g, '&').replace(/\\"/g, '"'));
+        o.thumb = `https://i.ytimg.com/vi/${o.vid}/mqdefault_live.jpg?t=${Math.floor(Date.now() / 60000)}`;
       }
     } else if (x.p === 'kick') {
       const r = await peek(`https://kick.com/api/v2/channels/${x.ch}`);
