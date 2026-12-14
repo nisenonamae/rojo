@@ -49,6 +49,14 @@ class Store(ctx: Context) {
         get() = str("pendingPlans", "").let { if (it.isEmpty()) null else try { JSONArray(it) } catch (e: Exception) { null } }
         set(v) { putStr("pendingPlans", v?.toString() ?: "") }
 
+    /** この端末で動いているセッション（PC の拡張機能と同じ形） */
+    var sessions: JSONArray
+        get() = try { JSONArray(str("sessions", "[]")) } catch (e: Exception) { JSONArray() }
+        set(v) { putStr("sessions", v.toString()) }
+    /** ブロックリストを最後に使った時刻（並べる順。端末の中だけ） */
+    var listUsed: JSONObject
+        get() = try { JSONObject(str("listUsed", "{}")) } catch (e: Exception) { JSONObject() }
+        set(v) { putStr("listUsed", v.toString()) }
     /** この籠城で配信を見てよいか */
     var liveOk: Boolean get() = p.getBoolean("liveOk", false); set(v) { p.edit().putBoolean("liveOk", v).commit() }
     /** 籠城を始めたときの設定（途中で緩めても籠城が終わるまで効かない） */

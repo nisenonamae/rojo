@@ -76,28 +76,43 @@ object Policy {
 
     fun compute(s: Store): Comp {
         val locked = Lock.isLocked(s)
-        val idx = if (locked) s.strength else 0
+        val act = if (locked) Sessions.active(s) else emptyList()
         val now = Lock.now(s)
         val rw = s.reward
         val rewardOn = !locked && rw.optBoolean("on") && rw.optDouble("bal", 0.0) > 0
         val cur = s.settings
-        val snap = if (locked) s.lockSnap else null
-        val lists = if (snap != null) listOf(cur, snap) else listOf(cur)
         val passes = s.passes
         val st = HashMap<String, Int>()
-        for (o in lists) for (sh in shelves(o)) {
+        // ふだんの決まり（セッション中も効く。10秒待ちはセッション中は閉じる）
+        for (sh in shelves(cur)) {
             val L = levels(sh)
             for (e in sites(sh)) {
-                var v = L.getOrElse(idx) { 0 }
+                var v = L.getOrElse(0) { 1 }
                 if (locked && v == 2) v = 0
                 if (!locked && v != 1 && rewardOn && sh.optString("group") != "ban") v = 1
                 if (!locked && v != 1 && passes.optLong(e, 0) > now) v = 1
                 st[e] = stronger(st[e], v)
             }
         }
+        // セッション：閉じるものは閉じる。「これだけ開ける」があれば、どのセッションでも開いているものだけ開く
+        var strong = false
+        var allow: Set<String>? = null
+        for (x in act) {
+            for (e in strList(x.optJSONArray("block"))) st[e] = 0
+            if (x.optString("mode") == "allow") {
+                strong = true
+                val A = strList(x.optJSONArray("allow")).toSet()
+                allow = allow?.filter { it in A }?.toSet() ?: A
+            }
+        }
+        if (strong) {
+            val A = allow ?: emptySet()
+            for (e in st.keys.toList()) if (st[e] == 1 && e !in A) st[e] = 0
+            for (e in A) if (st[e] != 0) st[e] = 1
+        }
         var ex = strList(cur.optJSONArray("exceptions"))
-        if (snap != null) { val se = strList(snap.optJSONArray("exceptions")).toSet(); ex = ex.filter { it in se } }
-        return Comp(locked, idx, locked && s.strength == 2, st, ex, rewardOn)
+        for (x in act) { val E = strList(x.optJSONArray("ex")).toSet(); ex = ex.filter { it in E } }   // 例外は、始めたときにもあったものだけ
+        return Comp(locked, 0, strong, st, ex, rewardOn)
     }
 
     /** アプリがいまどうなるか。棚に入っていなければ null */

@@ -44,9 +44,52 @@ object Api {
         val locked = Lock.isLocked(s)
         when (m.optString("type")) {
             "status" -> if (s.token.isNotEmpty() && System.currentTimeMillis() - s.lastPull > 60_000) Sync.later(ctx)
-            "start" -> {
-                val err = Lock.start(ctx, m.optInt("minutes", 25), m.optInt("strength", 1), live = m.optBoolean("live", false))
+            "start" -> {                         // セッションを始める：ブロックリスト・デバイス・時間を選んで
+                val lists = Policy.strList(m.optJSONArray("lists"))
+                val devs = Policy.strList(m.optJSONArray("devs")).filter { it in DEVS }
+                if (lists.isEmpty() || devs.isEmpty()) return view(ctx, s).put("err", "pick")
+                val minutes = m.optInt("minutes", 25).coerceIn(1, Rules.LOCK_MAX_MIN)
+                val o = s.settings
+                val r = Sessions.rules(lists, o)
+                val liveIds = JSONArray(); Rules.list(o.optJSONArray("live")).filter { it.optBoolean("ok") }.forEach { liveIds.put(it.optString("id")) }
+                r.put("id", java.lang.Long.toString(System.currentTimeMillis(), 36) + (1000..9999).random())
+                    .put("devs", JSONArray(devs)).put("until", Lock.now(s) + minutes * 60_000L)
+                    .put("live", m.optBoolean("live", false)).put("liveIds", liveIds).put("ex", o.optJSONArray("exceptions") ?: JSONArray())
+                val err = Sessions.add(ctx, r, fromShared = false)
+                val used = s.listUsed; for (id in lists) used.put(id, System.currentTimeMillis()); s.listUsed = used
                 return view(ctx, s).put("err", err ?: "")
+            }
+            "extend" -> {                        // セッションを延ばす（縮めることはできない・今から24時間まで）
+                val x = Sessions.active(s).firstOrNull { it.optString("id") == m.optString("id") } ?: Sessions.main(s)
+                if (x != null) {
+                    val add = m.optInt("minutes", 15).coerceIn(1, Rules.LOCK_MAX_MIN)
+                    Sessions.add(ctx, JSONObject(x.toString()).put("until", minOf(x.optLong("until") + add * 60_000L, Lock.now(s) + Rules.LOCK_MAX_MIN * 60_000L)), fromShared = false)
+                }
+            }
+            "tighten" -> {                       // ブロックリストを強めたら、動いているセッションにも足す（緩む分は合わせるときに捨てられる）
+                val o = s.settings
+                for (x in Sessions.active(s)) {
+                    val lists = Policy.strList(x.optJSONArray("lists"))
+                    if (lists.isEmpty()) continue
+                    val r = Sessions.rules(lists, o)
+                    val y = JSONObject(x.toString()).put("mode", r.optString("mode")).put("block", r.optJSONArray("block")).put("allow", r.optJSONArray("allow"))
+                    Sessions.add(ctx, y, fromShared = false)
+                }
+            }
+            "setLists" -> {                      // ブロックリストを保存する（消したものは deleted の印を残す）
+                val src = m.optJSONArray("lists") ?: JSONArray(); val out = JSONArray()
+                for (i in 0 until minOf(src.length(), 300)) {
+                    val l = src.optJSONObject(i) ?: continue
+                    val id = l.optString("id").take(40); if (id.isEmpty()) continue
+                    if (l.optBoolean("deleted")) { out.put(JSONObject().put("id", id).put("deleted", true)); continue }
+                    val col = l.optString("color")
+                    out.put(JSONObject().put("id", id).put("name", l.optString("name").take(40)).put("icon", l.optString("icon", "list").take(40))
+                        .put("color", if (Regex("^#[0-9a-fA-F]{6}$").matches(col)) col else "#e0a83e")
+                        .put("mode", if (l.optString("mode") == "allow") "allow" else "block")
+                        .put("shelves", JSONArray(Policy.strList(l.optJSONArray("shelves")).take(100)))
+                        .put("items", JSONArray(Policy.strList(l.optJSONArray("items")).take(2000))).put("pin", l.optBoolean("pin")))
+                }
+                val o = s.settings; o.put("blocklists", out); changed(ctx, s, o)
             }
             "open" -> {
                 val url = m.optString("url")
@@ -104,7 +147,8 @@ object Api {
             }
             "setPlans" -> {
                 val plans = m.optJSONArray("plans") ?: JSONArray()
-                if (Rules.problem(Rules.list(plans)) == null) {      // 決まりを破る予定は保存しない
+                for (i in 0 until plans.length()) plans.optJSONObject(i)?.let { Sessions.migratePlan(it) }
+                if (Rules.problem(Rules.list(plans)) == null) {      // 決まりを破るスケジュールは保存しない
                     if (locked) { s.pendingPlans = plans; notifyChanged() }   // 籠城中に変えた予定は、終わってから効く
                     else { val o = s.settings; o.put("plans", plans); changed(ctx, s, o) }
                 }
@@ -197,14 +241,18 @@ object Api {
         return JSONObject()
             .put("api", 3).put("device", "phone")
             .put("locked", c.locked).put("now", Lock.now(s))
-            .put("lockStart", s.lockStart).put("lockUntil", s.lockUntil).put("strength", s.strength)
-            .put("cancelUntil", if (c.locked && s.lockKey.isNotEmpty()) s.cancelUntil else 0)
+            .put("lockStart", s.lockStart).put("lockUntil", s.lockUntil)
+            .put("cancelUntil", Sessions.active(s).filter { it.optString("key").isNotEmpty() && Lock.now(s) < it.optLong("cancelUntil") }.maxOfOrNull { it.optLong("cancelUntil") } ?: 0)
+            .put("sessions", JSONArray(Sessions.active(s)))
+            .put("main", Sessions.main(s)?.let { x -> JSONObject().put("id", x.optString("id")).put("color", x.optString("color")).put("start", x.optLong("start")).put("until", x.optLong("until")).put("lists", x.optJSONArray("lists")) } ?: JSONObject.NULL)
+            .put("blocklists", o.optJSONArray("blocklists") ?: JSONArray())
+            .put("listUsed", s.listUsed)
             .put("pendingPlans", s.pendingPlans ?: JSONObject.NULL)
-            .put("shelves", o.optJSONArray("shelves")).put("lockSnap", s.lockSnap ?: JSONObject.NULL)
+            .put("shelves", o.optJSONArray("shelves"))
             .put("exceptions", o.optJSONArray("exceptions") ?: JSONArray())
             .put("sets", o.optJSONArray("sets") ?: JSONArray()).put("plans", o.optJSONArray("plans") ?: JSONArray())
             .put("live", o.optJSONArray("live") ?: JSONArray())
-            .put("liveOk", if (c.locked) s.liveOk else true)
+            .put("liveOk", if (c.locked) Sessions.active(s).all { it.optBoolean("live") } else true)
             .put("liveNow", Live.allowed(s, c.locked))
             .put("parked", JSONArray())
             .put("reward", JSONObject().put("bal", s.reward.optDouble("bal", 0.0)).put("on", c.rewardOn))

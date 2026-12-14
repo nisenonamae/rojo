@@ -125,77 +125,21 @@ object Lock {
         s.lastResuspend = System.currentTimeMillis()
     }
 
-    /** 籠城を始める。うまくいかなかった理由を返す（null なら成功） */
-    fun start(ctx: Context, minutes: Int, strength: Int, key: String = "", cancelUntil: Long = 0, fromShared: Boolean = false, live: Boolean = false): String? {
-        val s = Store(ctx)
-        if (!GuardService.running && !Revive.ensureGuard(ctx)) return "guard"
-        if (!Shell.ready()) return "shizuku"
-        if (!fromShared) syncClock(s)
-        settleReward(s)
-        val m = minutes.coerceIn(1, MAX_MIN)
-        val n = now(s)
-        val was = isLocked(s)
-        val before = s.lockUntil; val beforeStr = s.strength; val beforeLive = was && s.liveOk
-        s.lockUntil = maxOf(s.lockUntil, n + m * 60_000L)          // 延ばせても縮められない
-        if (!was) {
-            s.lockStart = n
-            s.strength = if (strength == 2) 2 else 1
-            s.lockKey = key
-            s.cancelUntil = cancelUntil
-            val cur = s.settings
-            s.lockSnap = JSONObject().put("shelves", cur.optJSONArray("shelves")).put("exceptions", cur.optJSONArray("exceptions") ?: JSONArray())
-                .put("live", cur.optJSONArray("live") ?: JSONArray())
-            s.liveOk = live
-        } else {
-            if (strength == 2) s.strength = 2                        // 強めることはできても弱められない
-            if (!live) s.liveOk = false                              // 配信も「だめ」にしかできない
-        }
-        s.reward = s.reward.put("on", false)
-        s.passes = JSONObject()
-        reconcile(ctx, s)
-        // 三台同時：ほかの端末にも広げる（ほかから来たものは送り返さない）
-        if (!fromShared && (s.lockUntil > before || s.strength > beforeStr || (beforeLive && !s.liveOk))) Shared.pushLater(ctx, s.lockUntil, s.strength, s.lockKey, s.cancelUntil, s.liveOk)
-        Api.notifyChanged()
-        Status.maybe(ctx)
-        return null
-    }
-
-    /** 予定で始まった籠城を、最初の3分だけ取り消す */
+    /** スケジュールで始まったセッションを、最初の3分だけ取り消す */
     fun cancel(ctx: Context): Boolean {
         val s = Store(ctx)
-        if (!isLocked(s) || s.lockKey.isEmpty() || now(s) >= s.cancelUntil) return false
-        val key = s.lockKey
-        s.cancelledKeys = s.cancelledKeys + key
-        endLock(ctx, s, cancelled = true)
-        Shared.cancelLater(ctx, key, now(s))
+        val n = now(s)
+        val drop = Sessions.active(s).filter { it.optString("key").isNotEmpty() && n < it.optLong("cancelUntil") }
+        if (drop.isEmpty()) return false
+        s.cancelledKeys = s.cancelledKeys + drop.map { it.optString("key") }
+        val ids = drop.map { it.optString("id") }.toSet()
+        Sessions.finish(ctx, s, drop, Sessions.all(s).filter { it.optString("id") !in ids }, cancelled = true)
+        for (x in drop) Shared.cancelLater(ctx, x.optString("key"), n)
         return true
     }
 
-    fun endLock(ctx: Context, s: Store, cancelled: Boolean = false) {
-        if (!cancelled) {                            // 取り消したときは、ごほうびも記録もつけない
-            val mins = maxOf(0.0, (s.lockUntil - s.lockStart) / 60_000.0)
-            val rw = s.reward
-            s.reward = rw.put("bal", minOf(REWARD_CAP, rw.optDouble("bal", 0.0) + mins * REWARD_RATE))
-            val st = s.stats
-            val locks = st.optJSONArray("locks") ?: JSONArray()
-            locks.put(JSONObject().put("start", s.lockStart).put("end", s.lockUntil).put("str", s.strength))
-            while (locks.length() > 200) locks.remove(0)
-            s.stats = st.put("locks", locks)
-        }
-        s.lockUntil = 0; s.lockStart = 0; s.lockSnap = null; s.lockKey = ""; s.cancelUntil = 0; s.liveOk = false
-        // 籠城中に変えた予定は、終わってから効く
-        s.pendingPlans?.let { pp ->
-            s.pendingPlans = null
-            val old = s.settings
-            val o = JSONObject(old.toString()).put("plans", pp)
-            val t = maxOf(now(s), old.optLong("updatedAt") + 1)
-            o.put("stamps", Merge.stampChanges(old, o, t)).put("updatedAt", t)
-            s.settings = o
-            Sync.later(ctx)
-        }
-        reconcile(ctx, s)
-        Api.notifyChanged()
-    }
+    /** セッションを全部終える（取り消しのとき） */
+    fun endLock(ctx: Context, s: Store, cancelled: Boolean = false) = Sessions.finish(ctx, s, Sessions.all(s), emptyList(), cancelled)
 
     fun settleReward(s: Store) {
         val r = s.reward
@@ -208,25 +152,25 @@ object Lock {
     /** 予定の前の同期を待ち始めた時刻（0 = 待っていない） */
     @Volatile var planWait = 0L
 
-    /** 予定（決めた曜日と時間に、自動で籠城） */
+    /** スケジュール（決めた曜日と時間に、自動でセッション） */
     private fun checkPlans(ctx: Context, s: Store) {
         val cal = Calendar.getInstance().apply { timeInMillis = now(s) }
         val day = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7     // 月=0
         val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        val plans = Rules.valid(s.settings.optJSONArray("plans"))     // 決まりを守る予定だけ使う
-        for (p in plans) {
+        val o = s.settings
+        val plans = Rules.valid(o.optJSONArray("plans"))     // 決まりを守るスケジュールだけ使う
+        for (p0 in plans) {
+            val p = JSONObject(p0.toString()); Sessions.migratePlan(p)
             if (p.optJSONArray("dv")?.optInt(2) != 1 || p.optJSONArray("days")?.optInt(day) != 1) continue
             fun toMin(t: String) = t.split(":").let { it[0].toInt() * 60 + (it.getOrNull(1)?.toIntOrNull() ?: 0) }
             val a = try { toMin(p.optString("from")) } catch (e: Exception) { continue }
             val b = try { toMin(p.optString("to")) } catch (e: Exception) { continue }
             if (b <= a || nowMin < a || nowMin >= b) continue
-            val end = (cal.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, b / 60); set(Calendar.MINUTE, b % 60); set(Calendar.SECOND, 0) }
-            val str = p.optInt("str", 1)
-            val key = "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.MONTH) + 1}-${cal.get(Calendar.DAY_OF_MONTH)}|${p.optString("from")}|${p.optString("to")}"
-            if (key in s.cancelledKeys) continue                    // 始まりに取り消した予定は、もう始めない
-            val pLive = p.optBoolean("live", false)
-            if (isLocked(s) && s.lockUntil >= end.timeInMillis - 60_000 && s.strength >= str && (pLive || !s.liveOk)) continue
-            // 始める前に設定が新しいか確かめる（スリープ中にほかの端末で消した予定で閉じ込めないように）。
+            val end = (cal.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, b / 60); set(Calendar.MINUTE, b % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+            val key = "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.MONTH) + 1}-${cal.get(Calendar.DAY_OF_MONTH)}|${p.optString("id").ifEmpty { p.optString("from") + "-" + p.optString("to") }}"
+            if (key in s.cancelledKeys) continue                    // 始まりに取り消したものは、もう始めない
+            if (Sessions.active(s).any { it.optString("id") == "plan:$key" }) continue
+            // 始める前に設定が新しいか確かめる（スリープ中にほかの端末で消したスケジュールで閉じ込めないように）。
             // 最大30秒待つ。つながらなければそのまま始める
             val t = System.currentTimeMillis()
             val stale = s.token.isNotEmpty() && (s.syncOk != 1 || t - s.lastPull > 5 * 60_000)
@@ -236,20 +180,35 @@ object Lock {
                 return
             }
             planWait = 0L
-            start(ctx, ((end.timeInMillis - now(s)) / 60_000 + 1).toInt(), str, key, now(s) + CANCEL_MIN * 60_000L, live = pLive)
+            val r = Sessions.rules(Policy.strList(p.optJSONArray("lists")), o)
+            val devs = JSONArray(); listOf("mac", "cb", "phone").forEachIndexed { i, d -> if (p.optJSONArray("dv")?.optInt(i) == 1) devs.put(d) }
+            val liveIds = JSONArray(); Rules.list(o.optJSONArray("live")).filter { it.optBoolean("ok") }.forEach { liveIds.put(it.optString("id")) }
+            r.put("id", "plan:$key").put("key", key).put("devs", devs).put("until", end.timeInMillis)
+                .put("live", p.optBoolean("live", false)).put("liveIds", liveIds)
+                .put("ex", o.optJSONArray("exceptions") ?: JSONArray()).put("cancelUntil", now(s) + CANCEL_MIN * 60_000L)
+            Sessions.add(ctx, r, fromShared = false)
             return
         }
-        planWait = 0L                        // 始める予定がない（消されていた等）
+        planWait = 0L                        // 始めるものがない（消されていた等）
     }
 
     /** 定期的に呼ぶ：終了の判定・予定・止め直し・同期 */
     fun tick(ctx: Context) = synchronized(Store.LOCK) { tickLocked(ctx) }
     private fun tickLocked(ctx: Context) {
         val s = Store(ctx)
-        if (s.lockUntil != 0L && now(s) >= s.lockUntil) {
+        run {                                // はじめて：ふつう・強い をブロックリストにする（印はつけない）
+            val o = s.settings
+            if (Sessions.migrate(o)) s.settings = o
+        }
+        // 終わったセッションを片づける（終わりの判定は、ネットの時刻で確かめてから）
+        if (Sessions.all(s).any { now(s) >= it.optLong("until") }) {
             val ok = syncClock(s)
-            val offlineTooLong = System.currentTimeMillis() > s.lockUntil + OFFLINE_GRACE
-            if (now(s) >= s.lockUntil && (ok || offlineTooLong)) endLock(ctx, s)
+            val keep = mutableListOf<JSONObject>(); val ended = mutableListOf<JSONObject>()
+            for (x in Sessions.all(s)) {
+                val u = x.optLong("until")
+                if (now(s) >= u && (ok || System.currentTimeMillis() > u + OFFLINE_GRACE)) ended += x else keep += x
+            }
+            if (ended.isNotEmpty()) Sessions.finish(ctx, s, ended, keep, cancelled = false)
         }
         settleReward(s)
         checkPlans(ctx, s)

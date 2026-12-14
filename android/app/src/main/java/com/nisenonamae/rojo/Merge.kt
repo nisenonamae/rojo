@@ -28,6 +28,8 @@ object Merge {
         m["plans"] = (set.optJSONArray("plans") ?: JSONArray()).toString()
         val live = set.optJSONArray("live")
         if (live != null && live.length() > 0) m["live"] = live.toString()     // 配信者（空なら項目を作らない）
+        val bl = set.optJSONArray("blocklists")                                  // ブロックリストは1つずつ
+        if (bl != null) for (i in 0 until bl.length()) { val l = bl.optJSONObject(i) ?: continue; if (l.optString("id").isNotEmpty()) m["bl:${l.optString("id")}"] = l.toString() }
         return m
     }
 
@@ -76,7 +78,9 @@ object Merge {
         }
         return JSONObject().put("shelves", outShelves)
             .put("exceptions", JSONArray(pick["exceptions"] ?: "[]")).put("sets", JSONArray(pick["sets"] ?: "[]"))
-            .put("plans", JSONArray(pick["plans"] ?: "[]")).put("live", JSONArray(pick["live"] ?: "[]")).put("stamps", stamps)
+            .put("plans", JSONArray(pick["plans"] ?: "[]")).put("live", JSONArray(pick["live"] ?: "[]"))
+            .put("blocklists", JSONArray(pick.keys.filter { it.startsWith("bl:") }.sorted().map { JSONObject(pick[it]!!) }))
+            .put("stamps", stamps)
             .put("updatedAt", maxOf(L.optLong("updatedAt"), R.optLong("updatedAt")))
     }
 

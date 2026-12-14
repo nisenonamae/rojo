@@ -16,8 +16,8 @@ object Status {
         val locked = Lock.isLocked(s)
         val o = JSONObject().put("dev", "phone").put("locked", locked)
             .put("until", if (locked) s.lockUntil else 0).put("start", if (locked) s.lockStart else 0)
-            .put("str", s.strength).put("live", locked && s.liveOk).put("at", System.currentTimeMillis())
-        val key = "$locked|${o.optLong("until")}|${s.strength}"
+            .put("color", Sessions.main(s)?.optString("color") ?: "").put("live", locked && Sessions.active(s).all { it.optBoolean("live") }).put("at", System.currentTimeMillis())
+        val key = "$locked|${o.optLong("until")}|${o.optString("color")}"
         if (!force && key == last && System.currentTimeMillis() - lastAt < 30 * 60_000L) return
         last = key; lastAt = System.currentTimeMillis()
         Live.exec.execute {

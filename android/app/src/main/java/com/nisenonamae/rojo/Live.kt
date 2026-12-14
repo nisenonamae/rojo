@@ -18,19 +18,14 @@ object Live {
     fun allowed(s: Store, locked: Boolean): JSONArray {
         val out = JSONArray()
         val list = s.settings.optJSONArray("live") ?: return out
-        if (locked && !s.liveOk) return out
-        val snap = s.lockSnap?.optJSONArray("live") ?: JSONArray()
+        val act = if (locked) Sessions.active(s) else emptyList()
+        if (act.any { !it.optBoolean("live") }) return out          // どれか1つでも「配信だめ」ならだめ
         for (i in 0 until list.length()) {
             val x = list.optJSONObject(i) ?: continue
             if (!chOk(x.optString("p"), x.optString("ch"))) continue
             if (locked) {
                 if (!x.optBoolean("ok")) continue
-                var inSnap = false
-                for (j in 0 until snap.length()) {
-                    val y = snap.optJSONObject(j) ?: continue
-                    if (y.optString("id") == x.optString("id") && y.optBoolean("ok") && y.optString("ch") == x.optString("ch") && y.optString("p") == x.optString("p")) inSnap = true
-                }
-                if (!inSnap) continue
+                if (!act.all { x.optString("id") in Policy.strList(it.optJSONArray("liveIds")) }) continue   // 始めたときに「籠城中もOK」だった人だけ
             }
             out.put(x.optString("id"))
         }

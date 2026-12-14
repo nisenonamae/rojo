@@ -40,8 +40,10 @@ object Shared {
     private fun write(token: String, mutate: (JSONObject) -> JSONObject?) {
         repeat(3) {
             val (data, sha) = read(token)
-            val next = mutate(data ?: JSONObject().put("until", 0).put("strength", 1).put("key", "").put("cancelUntil", 0).put("cancelled", JSONArray())) ?: return
-            val body = JSONObject().put("message", "籠城：三台同時").put("content", Base64.encodeToString(next.toString().toByteArray(), Base64.NO_WRAP))
+            val cur = if (data != null && data.optInt("v") == 2) data
+                      else JSONObject().put("v", 2).put("sessions", JSONArray()).put("cancelled", data?.optJSONArray("cancelled") ?: JSONArray())
+            val next = mutate(cur) ?: return
+            val body = JSONObject().put("message", "籠城：セッション").put("content", Base64.encodeToString(next.toString().toByteArray(), Base64.NO_WRAP))
             if (sha != null) body.put("sha", sha)
             val (pc, _) = req(token, "PUT", body.toString())
             if (pc < 300) { Signal.send("lock"); return }
@@ -49,7 +51,8 @@ object Shared {
         }
     }
 
-    fun pushLater(ctx: Context, until: Long, strength: Int, key: String, cancelUntil: Long, live: Boolean = false) {
+    /** セッションをほかの端末に広げる（同じ id は、終わりは遅いほう・決まりは閉じるほうに合わせる） */
+    fun pushLater(ctx: Context, sess: JSONObject) {
         val app = ctx.applicationContext
         exec.execute {
             try {
@@ -57,19 +60,15 @@ object Shared {
                 if (s.token.isEmpty()) return@execute
                 val now = Lock.now(s)
                 write(s.token) { r ->
-                    val rUntil = r.optLong("until"); val rStr = r.optInt("strength", 1)
-                    val active = rUntil > now
-                    val rLive = r.optBoolean("live", false)
-                    if (active && rUntil >= until && rStr >= strength && (live || !rLive)) return@write null
-                    val longer = !active || until >= rUntil
-                    JSONObject()
-                        .put("until", if (active) maxOf(rUntil, until) else until)
-                        .put("strength", if (active) maxOf(rStr, strength) else strength)
-                        .put("key", if (longer) key else r.optString("key"))
-                        .put("cancelUntil", if (longer) cancelUntil else r.optLong("cancelUntil"))
-                        .put("cancelled", r.optJSONArray("cancelled") ?: JSONArray())
-                        .put("live", if (active) rLive && live else live)      // どこか1台でも「だめ」ならだめ
-                        .put("by", "phone")
+                    val list = Rules.list(r.optJSONArray("sessions")).filter { it.optLong("until") > now - 10 * 60_000L }.toMutableList()
+                    val i = list.indexOfFirst { it.optString("id") == sess.optString("id") }
+                    if (i >= 0) {
+                        val m = Sessions.merge(list[i], sess)
+                        if (Sessions.same(m, list[i])) return@write null
+                        list[i] = m
+                    } else list += sess
+                    val c = r.optJSONArray("cancelled") ?: JSONArray()
+                    JSONObject().put("v", 2).put("sessions", JSONArray(list)).put("cancelled", JSONArray(Policy.strList(c).takeLast(20)))
                 }
             } catch (_: Exception) {}
         }
@@ -84,32 +83,35 @@ object Shared {
                 write(s.token) { r ->
                     val c = Policy.strList(r.optJSONArray("cancelled")).toMutableList()
                     if (key !in c) c += key
-                    val n = JSONObject(r.toString()).put("cancelled", JSONArray(c.takeLast(20)))
-                    if (r.optString("key") == key) n.put("until", minOf(r.optLong("until"), now))
-                    n
+                    JSONObject().put("v", 2)
+                        .put("sessions", JSONArray(Rules.list(r.optJSONArray("sessions")).filter { it.optString("key") != key }))
+                        .put("cancelled", JSONArray(c.takeLast(20)))
                 }
             } catch (_: Exception) {}
         }
     }
 
-    /** ほかの端末で始まった籠城をここでも始める／取り消されたものを終える */
+    /** ほかの端末で始まったセッションをここでも／取り消されたものを終える */
     fun pull(ctx: Context, token: String) {
         val (r, _) = read(token)
-        if (r == null) return
+        if (r == null || r.optInt("v") != 2) return
+        val incoming = mutableListOf<JSONObject>()
         synchronized(Store.LOCK) {
             val s = Store(ctx)
             val now = Lock.now(s)
             val cancelled = (s.cancelledKeys + Policy.strList(r.optJSONArray("cancelled"))).distinct()
             s.cancelledKeys = cancelled
-            if (Lock.isLocked(s) && s.lockKey.isNotEmpty() && s.lockKey in cancelled && now < s.cancelUntil + 60_000) {
-                Lock.endLock(ctx, s, cancelled = true); return
+            val drop = Sessions.active(s).filter { it.optString("key").isNotEmpty() && it.optString("key") in cancelled && now < it.optLong("cancelUntil") + 60_000 }
+            if (drop.isNotEmpty()) {
+                val ids = drop.map { it.optString("id") }.toSet()
+                Sessions.finish(ctx, s, drop, Sessions.all(s).filter { it.optString("id") !in ids }, cancelled = true)
             }
-            val until = r.optLong("until"); val str = r.optInt("strength", 1); val key = r.optString("key")
-            val live = r.optBoolean("live", false)
-            if (until > now && !(key.isNotEmpty() && key in cancelled) &&
-                (!Lock.isLocked(s) || s.lockUntil < until - 30_000 || s.strength < str || (s.liveOk && !live))) {
-                Lock.start(ctx, ((until - now) / 60_000 + 1).toInt(), str, key, r.optLong("cancelUntil"), fromShared = true, live = live)
+            for (x in Rules.list(r.optJSONArray("sessions"))) {
+                if ("phone" !in Policy.strList(x.optJSONArray("devs")) || x.optLong("until") <= now) continue
+                if (x.optString("key").isNotEmpty() && x.optString("key") in cancelled) continue
+                incoming += x
             }
+            for (x in incoming) Sessions.add(ctx, x, fromShared = true)
         }
     }
 }
