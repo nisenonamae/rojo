@@ -53,10 +53,16 @@ async function check(x) {
     } else if (x.p === 'youtube') {
       const r = await peek(`https://www.youtube.com/channel/${x.ch}/live`);
       const t = r ? r.text : '';
-      o.on = /"isLiveNow":true/.test(t) || (/"isLive":true/.test(t) && !/"isUpcoming":true/.test(t));
+      const at = Math.max(t.indexOf('"isLiveNow":true'), t.indexOf('"isLive":true'));
+      o.on = at >= 0 && !/"isUpcoming":true/.test(t.slice(Math.max(0, at - 3000), at + 3000));
       if (o.on) {
-        o.vid = ((t.match(/"videoDetails":\{"videoId":"([\w-]{11})"/) || t.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/) || [])[1]) || '';
-        o.title = decodeHtml((t.match(/<meta name="title" content="([^"]*)"/) || t.match(/<meta property="og:title" content="([^"]*)"/) || [])[1] || '');
+        // 今の配信の動画：「配信中」の印のすぐ前にある動画の番号（なければ canonical）
+        const near = [...t.slice(Math.max(0, at - 4000), at + 200).matchAll(/"videoId":"([\w-]{11})"/g)].map(x => x[1]);
+        o.vid = near.pop() || (t.match(/watch\?v=([\w-]{11})"/) || [])[1] || '';
+        if (o.vid) {
+          const oe = await peek(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${o.vid}&format=json`);
+          try { o.title = JSON.parse(oe.text).title || ''; } catch (e) {}
+        }
         if (o.vid) o.thumb = `https://i.ytimg.com/vi/${o.vid}/mqdefault_live.jpg?t=${Math.floor(Date.now() / 60000)}`;
       }
     } else if (x.p === 'kick') {
@@ -137,7 +143,7 @@ async function saveLive(list) {
 function playerUrl(x) {
   const s = liveStat[x.id] || {};
   if (x.p === 'twitch') return `https://player.twitch.tv/?channel=${x.ch}&parent=${LIVE_PARENT}&autoplay=true&muted=false`;
-  if (x.p === 'youtube') return `https://www.youtube.com/embed/live_stream?channel=${x.ch}&autoplay=1&playsinline=1`;
+  if (x.p === 'youtube') return s.vid ? `https://www.youtube.com/embed/${s.vid}?autoplay=1&playsinline=1` : `https://www.youtube.com/embed/live_stream?channel=${x.ch}&autoplay=1&playsinline=1`;
   if (x.p === 'kick') return `https://player.kick.com/${x.ch}?autoplay=true`;
 }
 function chatUrl(x) {
@@ -146,7 +152,9 @@ function chatUrl(x) {
   if (x.p === 'youtube' && s.vid) return `https://www.youtube.com/live_chat?v=${s.vid}&embed_domain=${LIVE_PARENT}&dark_theme=1`;
   return '';
 }
-function openWatch(x) {
+async function openWatch(x) {
+  const sv = liveStat[x.id] || {};
+  if (x.p === 'youtube' && sv.vid) await send({ type: 'liveVid', id: x.id, vid: sv.vid });   // 籠城中でもこの配信だけ通るように
   listScroll = window.scrollY;
   watching = x;
   document.body.classList.add('watching');

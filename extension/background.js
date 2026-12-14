@@ -52,6 +52,7 @@ const DEFAULTS = {
   lockSnap: null,
   live: [],          // 配信者 [{id, p:'twitch'|'youtube'|'kick', ch, name, ok}]（ok＝籠城中も見てよい）
   liveOk: false,     // この籠城で配信を見てよいか
+  liveVids: {},
   lockKey: '', cancelUntil: 0, cancelledKeys: [], pendingPlans: null,
   passes: {},
   reward: { bal: 0, on: false, at: 0 },
@@ -139,8 +140,11 @@ function compute(s) {
 // 通すのは「登録した配信者の、埋め込みの再生画面とチャット」だけ。サイトそのものは棚のとおり
 const LIVE_HOME = ['nisenonamae.github.io'];
 const chOk = (p, ch) => p === 'youtube' ? /^UC[\w-]{22}$/.test(ch) : /^[a-z0-9_]{2,40}$/i.test(ch);
-function livePatterns(st) {
+// YouTube：配信者ごとの「今の配信の動画」（配信の画面が見つけて知らせる。12時間で消える。s.liveVids に持つ）
+function livePatterns(st, vids) {
   const ch = reEsc(st.ch);
+  const v = (vids || {})[st.id];
+  if (st.p === 'youtube' && v && Date.now() - v.at < 12 * 3600e3) return [`^https://www\\.youtube\\.com/embed/${v.vid}([?#]|$)`, ...livePatterns({ ...st, id: '' })];
   if (st.p === 'twitch') return [`^https://player\\.twitch\\.tv/\\?([^#]*&)?channel=${ch}(&|#|$)`, `^https://www\\.twitch\\.tv/embed/${ch}/chat`];
   if (st.p === 'youtube') return [`^https://www\\.youtube(-nocookie)?\\.com/embed/live_stream\\?([^#]*&)?channel=${ch}(&|#|$)`, `^https://www\\.youtube\\.com/live_chat\\?`];
   if (st.p === 'kick') return [`^https://player\\.kick\\.com/${ch}([/?#]|$)`, `^https://kick\\.com/popout/${ch}/chat`];
@@ -210,8 +214,15 @@ async function applyRules(s) {
     rules.push({ id: 200 + i, priority: 3, action: { type: 'redirect', redirect: { regexSubstitution: WAIT_PAGE + '#\\1' } }, condition: { regexFilter: pat, resourceTypes: ['main_frame'] } });
   });
   // 配信の画面：登録した配信者の再生画面だけ（その中の動画・チャットの通信ごと）通す
-  liveAllowed(s).flatMap(livePatterns).slice(0, 60).forEach((re, i) => rules.push({ id: 500 + i, priority: 6, action: { type: 'allowAllRequests' },
+  liveAllowed(s).flatMap(x => livePatterns(x, s.liveVids)).slice(0, 60).forEach((re, i) => rules.push({ id: 500 + i, priority: 6, action: { type: 'allowAllRequests' },
     condition: { regexFilter: re, resourceTypes: ['sub_frame'], initiatorDomains: LIVE_HOME } }));
+  // 配信の画面は拡張機能の窓の中にあるので、Twitch などが「GitHub のページの中でしか映さない」と断ってくる。
+  // 配信の画面から開いた再生画面・チャットだけ、その断りを外す
+  rules.push({ id: 8, priority: 7, action: { type: 'modifyHeaders', responseHeaders: [
+      { header: 'content-security-policy', operation: 'remove' }, { header: 'x-frame-options', operation: 'remove' }] },
+    condition: { requestDomains: ['player.twitch.tv', 'twitch.tv', 'player.kick.com', 'kick.com'], resourceTypes: ['sub_frame'], initiatorDomains: LIVE_HOME } });
+  rules.push({ id: 9, priority: 7, action: { type: 'modifyHeaders', responseHeaders: [{ header: 'x-frame-options', operation: 'remove' }] },
+    condition: { requestDomains: ['youtube.com'], resourceTypes: ['sub_frame'], initiatorDomains: LIVE_HOME } });
   // 配信中かどうかを読む（本体だけ。棚で閉じていても読む。開くわけではない）
   rules.push({ id: 7, priority: 6, action: { type: 'allow' }, condition: { initiatorDomains: [chrome.runtime.id], requestDomains: ['youtube.com', 'kick.com', 'nicovideo.jp', 'decapi.me'], resourceTypes: ['xmlhttprequest', 'other'] } });
   // 例外（このページだけは開く）
@@ -816,6 +827,16 @@ async function handle(m, sender, later) {
       case 'setSets':
         await changed({ sets: m.sets });
         break;
+      case 'liveVid': {                              // YouTube の今の配信を、この配信者のものとして通す
+        const x = (s.live || []).find(y => y.id === m.id);
+        if (x && x.p === 'youtube' && /^[\w-]{11}$/.test(String(m.vid || ''))) {
+          const vids = Object.fromEntries(Object.entries(s.liveVids || {}).filter(([k, v]) => Date.now() - v.at < 12 * 3600e3));
+          vids[x.id] = { vid: m.vid, at: Date.now() };
+          await chrome.storage.local.set({ liveVids: vids });
+          await applyRules();
+        }
+        break;
+      }
       case 'setLive': {                              // 配信者の一覧（籠城中に足した人・OKにした人は、籠城が終わるまで見られない）
         const list = (Array.isArray(m.live) ? m.live : []).filter(x => x && x.id && chOk(x.p, x.ch)).slice(0, 60)
           .map(x => ({ id: String(x.id), p: x.p, ch: String(x.ch), name: String(x.name || x.ch).slice(0, 60), ok: !!x.ok, ...(x.h ? { h: String(x.h).slice(0, 60) } : {}) }));
