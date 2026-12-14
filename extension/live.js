@@ -165,16 +165,20 @@ async function openWatch(x) {
     <div class="wc">
       <div class="wtool">
         <button class="ib ${othersOn ? 'on' : ''}" id="wothers" aria-label="ほかの配信者">${ic('users', 18)}<span class="wnew" id="wnew"></span></button>
+        ${ANDROID || POPOUT ? '' : `<button class="ib" id="wpop" aria-label="別の窓で見る">${ic('app-window', 18)}</button>`}
         <button class="ib" id="wfull" aria-label="全画面">${ic(isFull() ? 'arrows-minimize' : 'arrows-maximize', 18)}</button>
         <button class="ib" id="wback" aria-label="戻る">${ic('x', 18)}</button>
       </div>
       <div class="others" id="others" style="display:${othersOn ? '' : 'none'}"></div>
-      <div class="wchat">${x.p === 'twitch' ? `<div class="chat" id="chat"></div><button class="cdown" id="cdown" aria-label="新しいコメントへ">${ic('arrow-left', 18)}</button>` : yc ? `<iframe src="${esc(yc)}"></iframe>` : ''}</div>
+      <div class="wchat">${x.p === 'twitch' ? `<div class="chat" id="chat"></div><button class="cdown" id="cdown" aria-label="新しいコメントへ">${ic('arrow-left', 18)}</button>` : yc ? `<iframe src="${esc(yc)}"></iframe>` : ''}
+        <div class="peek" id="peek" style="display:none"></div></div>
     </div>
   </div>`;
   window.scrollTo(0, 0);
-  $('#wback').onclick = closeWatch;
+  $('#wback').onclick = () => POPOUT ? closeWindow() : closeWatch();
   $('#wfull').onclick = toggleFull;
+  const wp = $('#wpop');
+  if (wp) wp.onclick = () => { send({ type: 'popout', watch: x.id }); closeWatch(); };   // 別の窓（タブやアドレスの帯がない窓）で見る
   $('#wothers').onclick = () => {
     othersOn = !othersOn;
     try { localStorage.setItem('rojo-others', othersOn ? '1' : '0'); } catch (e) {}
@@ -223,9 +227,52 @@ function renderOthers() {
     const x = st.live.find(y => y.id === b.dataset.o);
     if (!x) return;
     delete fresh[x.id];
-    stopChat();
-    openWatch(x);
+    openPeek(x);
+    renderOthers();
   });
+  box.querySelectorAll('.oc').forEach(b => b.classList.toggle('peeking', !!peekOf && b.dataset.o === peekOf.id));
+}
+
+// ---- のぞき見：ほかの配信者のコメント欄だけを見る（移るかどうかを決めるため）----
+let peekOf = null;
+function openPeek(x) {
+  if (peekOf && peekOf.id === x.id) { stopPeek(); return; }      // もう一度押すと閉じる
+  stopPeek();
+  peekOf = x;
+  const p = $('#peek');
+  const pf = PF[x.p] || PF.twitch;
+  const sv = liveStat[x.id] || {};
+  const yc = x.p === 'youtube' && sv.vid ? `https://www.youtube.com/live_chat?v=${sv.vid}&embed_domain=${LIVE_PARENT}&dark_theme=1` : '';
+  p.style.display = '';
+  p.innerHTML = `<div class="pbar"><span style="color:${pf.col}">${ic(pf.ic, 15)}</span><span class="pnm">${esc(x.name)}</span>
+      <button class="pgo" id="pgo" aria-label="この配信に移る">${ic('player-play', 15)}</button>
+      <button class="ib" id="pclose" aria-label="のぞき見を閉じる">${ic('x', 16)}</button></div>
+    <div class="pbody">${x.p === 'twitch' ? '<div class="chat" id="pchat"></div>' : yc ? `<iframe src="${esc(yc)}"></iframe>` : `<span class="onone">${ic('message-circle-off', 18)}</span>`}</div>`;
+  $('#pclose').onclick = () => { stopPeek(); renderOthers(); };
+  $('#pgo').onclick = () => { const y = peekOf; stopChat(); openWatch(y); };
+  if (x.p === 'twitch') peekChat = makeChat(x.ch, $('#pchat'), null);
+}
+function stopPeek() {
+  if (peekChat) peekChat.stop();
+  peekChat = null; peekOf = null;
+  const p = $('#peek'); if (p) { p.style.display = 'none'; p.innerHTML = ''; }
+}
+
+// ---- 別の窓で見る（Chromebook で画面を半分ずつ使うとき。タブやアドレスの帯がない）----
+const POPOUT = !!params.get('watch');
+function closeWindow() { stopChat(); if (LOCAL) window.close(); else parent.postMessage({ rojo: 'close' }, '*'); }
+if (POPOUT) {
+  document.body.classList.add('popout');
+  const wid = params.get('watch');
+  const tryOpen = async () => {
+    if (!st) { setTimeout(tryOpen, 300); return; }
+    const x = (st.live || []).find(y => y.id === wid);
+    if (!x) return;
+    go(4);
+    await checkAll(true);
+    if (canWatch(x)) openWatch(x);
+  };
+  tryOpen();
 }
 function closeWatch() {
   stopChat();
@@ -238,59 +285,52 @@ function closeWatch() {
 // ---- Twitch のチャット（自前）----
 // Twitch の埋め込みチャットは、ログインの案内や広告・表示崩れが多いので使わない。
 // Twitch のチャットの通信（IRC）にログインなしでつなぎ、コメントだけを受け取って並べる（読むだけ）
-let chatWs = null, chatCh = '', chatRetry = 0, chatTimer = null, stick = true;
+// 見ている配信のチャットと、ほかの配信者の「のぞき見」のチャットで、同じしくみを2つ使う
 const CHAT_MAX = 200;
-function startChat(ch) {
-  stopChat();
-  chatCh = ch; chatRetry = 0; stick = true;
-  const box = $('#chat');
+function makeChat(ch, box, down) {
+  let ws = null, retry = 0, timer = null, alive = true, stick = true;
   box.onscroll = () => {
     stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;     // 一番下を見ているときだけ自動で流す
-    $('#cdown').classList.toggle('show', !stick);
+    if (down) down.classList.toggle('show', !stick);
   };
-  $('#cdown').onclick = () => { box.scrollTop = box.scrollHeight; };
-  connectChat();
-}
-function stopChat() {
-  clearTimeout(chatTimer);
-  chatCh = '';
-  if (chatWs) { chatWs.onclose = null; try { chatWs.close(); } catch (e) {} chatWs = null; }
-}
-function connectChat() {
-  if (!chatCh) return;
-  const ch = chatCh;
-  const ws = chatWs = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
-  ws.onopen = () => {
-    ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
-    ws.send('PASS SCHMOOPIIE');
-    ws.send('NICK justinfan' + Math.floor(10000 + Math.random() * 80000));
-    ws.send('JOIN #' + ch);
+  if (down) down.onclick = () => { box.scrollTop = box.scrollHeight; };
+  const connect = () => {
+    if (!alive) return;
+    const w = ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+    w.onopen = () => {
+      w.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+      w.send('PASS SCHMOOPIIE');
+      w.send('NICK justinfan' + Math.floor(10000 + Math.random() * 80000));
+      w.send('JOIN #' + ch);
+    };
+    w.onmessage = e => String(e.data).split('\r\n').forEach(line => line && onIrc(line, w));
+    w.onclose = () => { if (alive && ws === w) timer = setTimeout(connect, Math.min(15000, 1000 * 2 ** retry++)); };   // 切れたらつなぎ直す
   };
-  ws.onmessage = e => String(e.data).split('\r\n').forEach(line => line && onIrc(line, ws));
-  ws.onclose = () => {                       // 切れたらつなぎ直す（だんだん間をあける）
-    if (chatWs !== ws || !chatCh) return;
-    chatTimer = setTimeout(connectChat, Math.min(15000, 1000 * 2 ** chatRetry++));
-  };
+  function onIrc(line, w) {
+    if (line.startsWith('PING')) { w.send('PONG' + line.slice(4)); return; }
+    let tags = {}, rest = line;
+    if (rest[0] === '@') { const sp = rest.indexOf(' '); tags = parseTags(rest.slice(1, sp)); rest = rest.slice(sp + 1); }
+    const m = rest.match(/^:(\S+) (\S+)(?: (\S+))?(?: :(.*))?$/);
+    if (!m) return;
+    const [, prefix, cmd, , text] = m;
+    if (cmd === '001' || cmd === 'JOIN') retry = 0;
+    if (cmd === 'PRIVMSG') addMsg(box, tags, prefix.split('!')[0], text || '', stick);
+    else if (cmd === 'CLEARMSG') box.querySelectorAll(`[data-m="${CSS.escape(tags['target-msg-id'] || '')}"]`).forEach(n => n.remove());
+    else if (cmd === 'CLEARCHAT') {
+      const uid = tags['target-user-id'];
+      box.querySelectorAll(uid ? `[data-u="${CSS.escape(uid)}"]` : ':scope > div').forEach(n => n.remove());
+    }
+  }
+  connect();
+  return { stop() { alive = false; clearTimeout(timer); if (ws) { ws.onclose = null; try { ws.close(); } catch (e) {} ws = null; } } };
 }
+let mainChat = null, peekChat = null;
+function startChat(ch) { stopChat(); mainChat = makeChat(ch, $('#chat'), $('#cdown')); }
+function stopChat() { if (mainChat) mainChat.stop(); mainChat = null; stopPeek(); }
 function parseTags(raw) {
   const t = {};
   raw.split(';').forEach(kv => { const i = kv.indexOf('='); t[kv.slice(0, i)] = kv.slice(i + 1).replace(/\\s/g, ' ').replace(/\\:/g, ';').replace(/\\\\/g, '\\'); });
   return t;
-}
-function onIrc(line, ws) {
-  if (line.startsWith('PING')) { ws.send('PONG' + line.slice(4)); return; }
-  let tags = {}, rest = line;
-  if (rest[0] === '@') { const sp = rest.indexOf(' '); tags = parseTags(rest.slice(1, sp)); rest = rest.slice(sp + 1); }
-  const m = rest.match(/^:(\S+) (\S+)(?: (\S+))?(?: :(.*))?$/);
-  if (!m) return;
-  const [, prefix, cmd, , text] = m;
-  if (cmd === '001' || cmd === 'JOIN') chatRetry = 0;
-  if (cmd === 'PRIVMSG') addMsg(tags, prefix.split('!')[0], text || '');
-  else if (cmd === 'CLEARMSG') document.querySelectorAll(`#chat [data-m="${CSS.escape(tags['target-msg-id'] || '')}"]`).forEach(n => n.remove());
-  else if (cmd === 'CLEARCHAT') {
-    const uid = tags['target-user-id'];
-    document.querySelectorAll(uid ? `#chat [data-u="${CSS.escape(uid)}"]` : '#chat > div').forEach(n => n.remove());
-  }
 }
 // 暗い背景で読めるように、暗すぎる名前の色を明るくする
 function nameColor(c) {
@@ -318,9 +358,8 @@ function msgHtml(text, emotes) {
   }
   return out + esc(chars.slice(i).join(''));
 }
-function addMsg(tags, login, text) {
-  const box = $('#chat');
-  if (!box) return;
+function addMsg(box, tags, login, text, stick) {
+  if (!box || !box.isConnected) return;
   let me = false;
   if (text.startsWith('\u0001ACTION ') && text.endsWith('\u0001')) { text = text.slice(8, -1); me = true; }
   const d = document.createElement('div');
@@ -334,7 +373,7 @@ function addMsg(tags, login, text) {
 }
 
 // スマホの「戻る」：見ている画面を閉じる
-window.liveBack = () => { if (watching) { closeWatch(); return true; } return false; };
+window.liveBack = () => { if (peekOf) { stopPeek(); renderOthers(); return true; } if (watching) { closeWatch(); return true; } return false; };
 
 // 籠城が始まって見られなくなったら、閉じる
 function liveGuard() {

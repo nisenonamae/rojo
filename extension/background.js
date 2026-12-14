@@ -462,7 +462,8 @@ async function reopenGates() {
 async function findLauncher() {
   const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['popup', 'normal'] });
   for (const w of wins) for (const t of w.tabs || []) {
-    if ((t.url || t.pendingUrl || '').startsWith(LAUNCHER)) return { w, t };
+    const u = t.url || t.pendingUrl || '';
+    if (u.startsWith(LAUNCHER) && !u.includes('watch=')) return { w, t };     // 配信の別窓は数えない
   }
   return null;
 }
@@ -493,6 +494,14 @@ chrome.windows.onRemoved.addListener(() => {
 });
 
 chrome.commands.onCommand.addListener(c => { if (c === 'open-launcher') showLauncher(); });
+
+// 配信の別窓：動かしたり大きさを変えたりしたら覚えておく（次に開くときも同じ場所に）
+const popWins = new Set();
+chrome.windows.onBoundsChanged && chrome.windows.onBoundsChanged.addListener(w => {
+  if (!popWins.has(w.id) || w.state !== 'normal') return;
+  chrome.storage.local.set({ popBounds: { left: w.left, top: w.top, width: w.width, height: w.height } });
+});
+chrome.windows.onRemoved.addListener(id => popWins.delete(id));
 
 // ---- セッションを足す・合わせる ----
 // sess：{ id, key, devs, until, mode, block, allow, lists, color, live, liveIds, ex, cancelUntil }
@@ -898,6 +907,17 @@ async function handle(m, sender, later) {
           pin: !!l.pin, ...(l.deleted ? { deleted: true } : {})
         }));
         await changed({ blocklists: list });
+        break;
+      }
+      case 'popout': {                   // 配信を別の窓で見る（タブとアドレスの帯がない窓。前に置いた場所・大きさで開く）
+        const id = String(m.watch || '').replace(/[^\w-]/g, '').slice(0, 40);
+        if (!id) break;
+        const b = s.popBounds || {};
+        const opt = { url: LAUNCHER + '?watch=' + id, type: 'popup', focused: true };
+        if (b.width) Object.assign(opt, { left: b.left, top: b.top, width: b.width, height: b.height });
+        else Object.assign(opt, { width: 640, height: 760 });
+        try { const w = await chrome.windows.create(opt); popWins.add(w.id); }
+        catch (e) { const w = await chrome.windows.create({ url: opt.url, type: 'popup', focused: true }); popWins.add(w.id); }
         break;
       }
       case 'open':

@@ -19,6 +19,7 @@ window.addEventListener('message', async e => {
     return;
   }
   if (d.rojo === 'title') { document.title = d.title; return; }
+  if (d.rojo === 'close') { window.close(); return; }          // 配信の別窓を閉じる
   if (d.rojo === 'nav') {                       // ロック外でページを開く
     if (/^https?:\/\//i.test(d.url)) location.href = d.url;
     return;
