@@ -579,5 +579,6 @@ go(params.get('b') === '1' ? 0 : start);
 refresh();
 setInterval(() => refresh(), 60000);
 pullPeers();
-setInterval(pullPeers, 30000);                 // ほかの端末の様子は30秒ごと
+setInterval(() => { if (document.visibilityState === 'visible') pullPeers(); }, 60000);   // ほかの端末の様子は、見えているときだけ1分ごと
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullPeers(); });
 setInterval(() => { if (st) renderTop(); }, 15000);   // 輪の減り
