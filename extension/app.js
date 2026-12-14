@@ -435,6 +435,64 @@ if (params.get('b') === '1') {
   send({ type: 'attempt' });
 }
 
+// ---- 籠城中は「緩める変更」を受け付けない（閉じる方向だけできる） ----
+// 本体も「始めたときの設定」と比べて閉じるほうを使うので、ここをすり抜けても籠城中は緩まない（二重の守り）
+const U_RANK = { 0: 2, 2: 1, 1: 0 };                 // 大きいほど閉じている
+const normE = d => String(d || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+function effLock(shelves, dev, idx) {               // 籠城の強さ idx（1=ふつう 2=強い）で、各サイトがどうなるか
+  const m = {};
+  for (const sh of shelves || []) {
+    const L = (sh.levels && sh.levels[dev]) || [1, 1, 0];
+    for (const e of sh.sites || []) {
+      let v = L[idx] ?? 0; if (v === 2) v = 0;
+      if (m[e] === undefined || U_RANK[v] > U_RANK[m[e]]) m[e] = v;
+    }
+  }
+  return m;
+}
+function shelvesLooser(a, b) {
+  for (const dev of DEVS) for (const idx of [1, 2]) {
+    const A = effLock(a, dev, idx), B = effLock(b, dev, idx), base = idx === 2 ? 0 : 1;   // 棚にないもの：ふつうなら開く・強いなら閉じる
+    for (const e of new Set([...Object.keys(A), ...Object.keys(B)]))
+      if (U_RANK[e in B ? B[e] : base] < U_RANK[e in A ? A[e] : base]) return true;
+  }
+  return false;
+}
+function looser(msg) {
+  const clone = o => JSON.parse(JSON.stringify(o));
+  if (msg.type === 'addException') return true;
+  if (msg.type === 'setLive') {
+    const old = Object.fromEntries((st.live || []).map(x => [x.id, x]));
+    return (msg.live || []).some(x => x.ok && !(old[x.id] && old[x.id].ok && old[x.id].ch === x.ch));
+  }
+  const sh2 = clone(st.shelves || []);
+  if (msg.type === 'setLevel') {
+    const sh = sh2.find(x => x.id === msg.id); if (!sh) return false;
+    const v = msg.idx === 0 ? msg.value : (msg.value ? 1 : 0);
+    for (const d of (msg.dev === 'all' ? DEVS : [msg.dev])) { sh.levels[d] = (sh.levels[d] || [1, 1, 0]).slice(); sh.levels[d][msg.idx] = v; }
+  } else if (msg.type === 'removeSite') {
+    const sh = sh2.find(x => x.id === msg.id); if (sh) sh.sites = sh.sites.filter(y => y !== msg.site);
+  } else if (msg.type === 'addSite') {
+    const e = String(msg.site || '').startsWith('app:') ? String(msg.site) : normE(msg.site);
+    for (const x of sh2) x.sites = x.sites.filter(y => y !== e);
+    const sh = sh2.find(x => x.id === msg.id); if (sh) sh.sites.push(e);
+  } else return false;
+  return shelvesLooser(st.shelves, sh2);
+}
+function lockToast() {
+  let t = $('#ltoast');
+  if (!t) { t = document.createElement('div'); t.id = 'ltoast'; t.className = 'ltoast'; document.body.append(t); }
+  t.innerHTML = `${ic('lock', 18)}${ic('arrow-back-up', 16)}`;
+  t.classList.remove('on'); void t.offsetWidth; t.classList.add('on');
+}
+// 籠城中に緩める変更なら止めて true を返す
+function refuse(msg, el) {
+  if (!st || !st.locked || !looser(msg)) return false;
+  if (el) shake(el);
+  lockToast();
+  return true;
+}
+
 // ---- 棚 ----
 function levelsFor(sh, d) { return (sh.levels && sh.levels[d]) || [1, 1, 0]; }
 function cell(sh, i) {
@@ -475,6 +533,7 @@ function renderShelves() {
           e.stopPropagation();
           const cur = v === 'mix' ? 0 : v;
           const nx = i === 0 ? (cur === 1 ? 2 : cur === 2 ? 0 : 1) : (cur ? 0 : 1);
+          if (refuse({ type: 'setLevel', id: sh.id, idx: i, dev: devSel, value: nx }, b)) return;
           for (const d of (devSel === 'all' ? DEVS : [devSel])) {       // 先に画面を変えてから送る（待たせない）
             sh.levels[d] = (sh.levels[d] || [1, 1, 0]).slice();
             sh.levels[d][i] = nx;
@@ -486,6 +545,7 @@ function renderShelves() {
       });
       row.querySelector('.rh').onclick = () => { openShelf = openShelf === sh.id ? null : sh.id; renderShelves(); };
       row.querySelectorAll('.x').forEach(x => x.onclick = () => {
+        if (refuse({ type: 'removeSite', id: sh.id, site: x.dataset.e }, x.closest('.site'))) return;
         sh.sites = sh.sites.filter(y => y !== x.dataset.e);
         renderShelves();
         refresh({ type: 'removeSite', id: sh.id, site: x.dataset.e });
@@ -496,6 +556,7 @@ function renderShelves() {
         e.preventDefault();
         const inp = e.target.querySelector('input');
         if (!/\./.test(inp.value)) { shake(inp); return; }
+        if (refuse({ type: 'addSite', id: sh.id, site: inp.value }, inp)) return;
         refresh({ type: 'addSite', id: sh.id, site: inp.value });
       };
       box.append(row);
@@ -509,6 +570,7 @@ function renderShelves() {
     e.preventDefault();
     const inp = e.target.querySelector('input');
     if (!/\./.test(inp.value)) { shake(inp); return; }
+    if (refuse({ type: 'addException', url: inp.value }, inp)) return;
     refresh({ type: 'addException', url: inp.value });
   };
 }
@@ -524,7 +586,7 @@ async function showPicker(box, id) {
     const f = box.querySelector('.f').value.trim().toLowerCase();
     box.querySelector('.plist').innerHTML = appsCache.filter(a => !inAny.has('app:' + a.pkg) && (!f || a.name.toLowerCase().includes(f) || a.pkg.includes(f))).slice(0, 60)
       .map(a => `<div class="site" data-p="${esc(a.pkg)}" style="cursor:pointer">${fav('app:' + a.pkg)}<span class="t">${esc(a.name)}</span>${ic('plus', 16)}</div>`).join('');
-    box.querySelectorAll('[data-p]').forEach(d => d.onclick = () => { appsCache = null; refresh({ type: 'addSite', id, site: 'app:' + d.dataset.p }); });
+    box.querySelectorAll('[data-p]').forEach(d => d.onclick = () => { if (refuse({ type: 'addSite', id, site: 'app:' + d.dataset.p }, d)) return; appsCache = null; refresh({ type: 'addSite', id, site: 'app:' + d.dataset.p }); });
   };
   box.querySelector('.f').oninput = draw;
   if (!appsCache.length) { box.innerHTML = `<div style="display:flex;justify-content:center;padding:10px;color:var(--mute)">${ic('device-mobile', 20)}${ic('cloud-off', 20)}</div>`; appsCache = null; return; }

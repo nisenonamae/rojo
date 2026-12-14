@@ -139,6 +139,9 @@
   .go .gofill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--gold); }
   .go .golab { position: relative; display: flex; align-items: center; justify-content: center; gap: 10px; font-variant-numeric: tabular-nums; }
   .go.full .golab { color: #1a1204; }
+  .ltoast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; background: #3a1f1f; color: #f0a99f; border: 1px solid #e06a5a; border-radius: 999px; padding: 8px 16px; opacity: 0; pointer-events: none; z-index: 50; }
+  .ltoast.on { animation: lt 1.6s; }
+  @keyframes lt { 0% { opacity: 0; transform: translate(-50%, 8px); } 12%, 75% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }
   .livebtn { width: 46px; height: 38px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--wall); border: 1.5px solid transparent; color: var(--mute); cursor: pointer; }
   .livebtn.on { border-color: #e5484d; color: #ff8b8e; }
   .shake { animation: sh .3s; }

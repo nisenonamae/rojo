@@ -130,6 +130,7 @@ function renderLive() {
   };
 }
 async function saveLive(list) {
+  if (refuse({ type: 'setLive', live: list })) { renderLive(); return false; }   // 籠城中に「見てよい人」を増やすことはできない
   st.live = list;
   renderLive();
   await refresh({ type: 'setLive', live: list });
