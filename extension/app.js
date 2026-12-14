@@ -231,8 +231,18 @@ function renderRing() {
   tick();
 }
 
+function renderCancel() {
+  const b = $('#cancel');
+  const left = (st.cancelUntil || 0) - (Date.now() + skew);
+  if (!st.locked || left <= 0) { b.style.display = 'none'; return; }
+  b.style.display = '';
+  b.innerHTML = `${ic('x', 20)}<span style="font-size:16px;font-variant-numeric:tabular-nums">${fmt(left)}</span>`;
+}
+$('#cancel').onclick = () => refresh({ type: 'cancelLock' });
+
 function tick() {
   if (!st) return;
+  renderCancel();
   if (st.locked) {
     const left = st.lockUntil - (Date.now() + skew);
     $('#num').textContent = fmt(left);
@@ -421,7 +431,7 @@ const WD = '月火水木金土日'.split('');
 const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 function savePlans(plans, card) {
   if (planProblem(plans)) { shake(card || $('#plans')); renderPlans(true); return; }   // 決まりを破るなら変えない
-  st.plans = plans;
+  if (st.locked) st.pendingPlans = plans; else st.plans = plans;
   renderPlans(true);
   refresh({ type: 'setPlans', plans });
 }
@@ -438,10 +448,13 @@ function renderWeek() {
 }
 function renderPlans(force) {
   renderWeek();
+  // 籠城中に変えた予定は、終わってから効く（砂時計で示す）
+  $('#pending').style.display = st.pendingPlans ? '' : 'none';
+  $('#pending').innerHTML = st.pendingPlans ? `<span style="display:inline-flex;gap:6px;align-items:center">${ic('hourglass', 16)}${ic('lock', 16)}</span>` : '';
   const box = $('#plans');
   const act = document.activeElement;
   if (!force && act && act.classList && act.classList.contains('tm') && box.contains(act)) return;   // 時刻を打っている最中だけ書き換えない
-  const plans = JSON.parse(JSON.stringify(st.plans || []));
+  const plans = JSON.parse(JSON.stringify(st.pendingPlans || st.plans || []));
   box.innerHTML = '';
   plans.forEach((p, n) => {
     const c = document.createElement('div');
@@ -473,7 +486,7 @@ function renderPlans(force) {
 }
 $('#addplan').innerHTML = ic('plus', 22);
 $('#addplan').onclick = () => {
-  const plans = JSON.parse(JSON.stringify(st.plans || []));
+  const plans = JSON.parse(JSON.stringify(st.pendingPlans || st.plans || []));
   plans.push({ str: 1, from: '09:00', to: '12:00', days: [1, 1, 1, 1, 1, 0, 0], dv: [1, 1, 1] });
   savePlans(plans, $('#addplan'));
 };

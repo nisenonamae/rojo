@@ -108,6 +108,7 @@ object Sync {
 
     private fun finish(ctx: Context, s: Store, token: String) {
         try { pushApps(ctx, s, token) } catch (_: Exception) {}
+        try { Shared.pull(ctx, token) } catch (_: Exception) {}
         s.syncOk = 1; s.syncErr = ""
         s.lastPull = System.currentTimeMillis()
         Api.notifyChanged()

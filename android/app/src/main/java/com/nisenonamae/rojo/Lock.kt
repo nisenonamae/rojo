@@ -30,6 +30,7 @@ object Lock {
     private const val OFFLINE_GRACE = 6 * 3600_000L
     private const val RESUSPEND_EVERY = 2 * 60_000L
     const val PASS_MIN = 15
+    const val CANCEL_MIN = 3          // 予定で始まった籠城は、最初の3分だけ取り消せる
     private const val REWARD_RATE = 0.2
     private const val REWARD_CAP = 120.0
 
@@ -125,38 +126,67 @@ object Lock {
     }
 
     /** 籠城を始める。うまくいかなかった理由を返す（null なら成功） */
-    fun start(ctx: Context, minutes: Int, strength: Int): String? {
+    fun start(ctx: Context, minutes: Int, strength: Int, key: String = "", cancelUntil: Long = 0, fromShared: Boolean = false): String? {
         val s = Store(ctx)
         if (!GuardService.running && !Revive.ensureGuard(ctx)) return "guard"
         if (!Shell.ready()) return "shizuku"
-        syncClock(s)
+        if (!fromShared) syncClock(s)
         settleReward(s)
         val m = minutes.coerceIn(1, MAX_MIN)
         val n = now(s)
         val was = isLocked(s)
+        val before = s.lockUntil; val beforeStr = s.strength
         s.lockUntil = maxOf(s.lockUntil, n + m * 60_000L)          // 延ばせても縮められない
         if (!was) {
             s.lockStart = n
             s.strength = if (strength == 2) 2 else 1
+            s.lockKey = key
+            s.cancelUntil = cancelUntil
             val cur = s.settings
             s.lockSnap = JSONObject().put("shelves", cur.optJSONArray("shelves")).put("exceptions", cur.optJSONArray("exceptions") ?: JSONArray())
         } else if (strength == 2) s.strength = 2                     // 強めることはできても弱められない
         s.reward = s.reward.put("on", false)
         s.passes = JSONObject()
         reconcile(ctx, s)
+        // 三台同時：ほかの端末にも広げる（ほかから来たものは送り返さない）
+        if (!fromShared && (s.lockUntil > before || s.strength > beforeStr)) Shared.pushLater(ctx, s.lockUntil, s.strength, s.lockKey, s.cancelUntil)
+        Api.notifyChanged()
         return null
     }
 
-    private fun endLock(ctx: Context, s: Store) {
-        val mins = maxOf(0.0, (s.lockUntil - s.lockStart) / 60_000.0)
-        val rw = s.reward
-        s.reward = rw.put("bal", minOf(REWARD_CAP, rw.optDouble("bal", 0.0) + mins * REWARD_RATE))
-        val st = s.stats
-        val locks = st.optJSONArray("locks") ?: JSONArray()
-        locks.put(JSONObject().put("start", s.lockStart).put("end", s.lockUntil).put("str", s.strength))
-        while (locks.length() > 200) locks.remove(0)
-        s.stats = st.put("locks", locks)
-        s.lockUntil = 0; s.lockStart = 0; s.lockSnap = null
+    /** 予定で始まった籠城を、最初の3分だけ取り消す */
+    fun cancel(ctx: Context): Boolean {
+        val s = Store(ctx)
+        if (!isLocked(s) || s.lockKey.isEmpty() || now(s) >= s.cancelUntil) return false
+        val key = s.lockKey
+        s.cancelledKeys = s.cancelledKeys + key
+        endLock(ctx, s, cancelled = true)
+        Shared.cancelLater(ctx, key, now(s))
+        return true
+    }
+
+    fun endLock(ctx: Context, s: Store, cancelled: Boolean = false) {
+        if (!cancelled) {                            // 取り消したときは、ごほうびも記録もつけない
+            val mins = maxOf(0.0, (s.lockUntil - s.lockStart) / 60_000.0)
+            val rw = s.reward
+            s.reward = rw.put("bal", minOf(REWARD_CAP, rw.optDouble("bal", 0.0) + mins * REWARD_RATE))
+            val st = s.stats
+            val locks = st.optJSONArray("locks") ?: JSONArray()
+            locks.put(JSONObject().put("start", s.lockStart).put("end", s.lockUntil).put("str", s.strength))
+            while (locks.length() > 200) locks.remove(0)
+            s.stats = st.put("locks", locks)
+        }
+        s.lockUntil = 0; s.lockStart = 0; s.lockSnap = null; s.lockKey = ""; s.cancelUntil = 0
+        // 籠城中に変えた予定は、終わってから効く
+        s.pendingPlans?.let { pp ->
+            s.pendingPlans = null
+            val old = s.settings
+            val o = JSONObject(old.toString()).put("plans", pp)
+            val t = maxOf(now(s), old.optLong("updatedAt") + 1)
+            o.put("stamps", Merge.stampChanges(old, o, t)).put("updatedAt", t)
+            s.settings = o
+            Sync.later(ctx)
+        }
         reconcile(ctx, s)
         Api.notifyChanged()
     }
@@ -183,8 +213,10 @@ object Lock {
             if (b <= a || nowMin < a || nowMin >= b) continue
             val end = (cal.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, b / 60); set(Calendar.MINUTE, b % 60); set(Calendar.SECOND, 0) }
             val str = p.optInt("str", 1)
+            val key = "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.MONTH) + 1}-${cal.get(Calendar.DAY_OF_MONTH)}|${p.optString("from")}|${p.optString("to")}"
+            if (key in s.cancelledKeys) continue                    // 始まりに取り消した予定は、もう始めない
             if (isLocked(s) && s.lockUntil >= end.timeInMillis - 60_000 && s.strength >= str) continue
-            start(ctx, ((end.timeInMillis - now(s)) / 60_000 + 1).toInt(), str)
+            start(ctx, ((end.timeInMillis - now(s)) / 60_000 + 1).toInt(), str, key, now(s) + CANCEL_MIN * 60_000L)
             return
         }
     }

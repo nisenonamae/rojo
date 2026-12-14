@@ -37,6 +37,18 @@ class Store(ctx: Context) {
     var settings: JSONObject
         get() = try { JSONObject(str("settings", "")) } catch (e: Exception) { Defaults.settings(this) }
         set(v) { putStr("settings", v.toString()) }
+    /** 予定の目印（取り消しに使う）と、取り消せる期限 */
+    var lockKey: String get() = str("lockKey", ""); set(v) { putStr("lockKey", v) }
+    var cancelUntil: Long get() = long("cancelUntil"); set(v) { putLong("cancelUntil", v) }
+    /** 始まりに取り消した予定の目印 */
+    var cancelledKeys: List<String>
+        get() = try { JSONArray(str("cancelledKeys", "[]")).let { a -> List(a.length()) { a.getString(it) } } } catch (e: Exception) { emptyList() }
+        set(v) { putStr("cancelledKeys", JSONArray(v.takeLast(30)).toString()) }
+    /** 籠城中に変えた予定（終わってから効く） */
+    var pendingPlans: JSONArray?
+        get() = str("pendingPlans", "").let { if (it.isEmpty()) null else try { JSONArray(it) } catch (e: Exception) { null } }
+        set(v) { putStr("pendingPlans", v?.toString() ?: "") }
+
     /** 籠城を始めたときの設定（途中で緩めても籠城が終わるまで効かない） */
     var lockSnap: JSONObject?
         get() = str("lockSnap", "").let { if (it.isEmpty()) null else try { JSONObject(it) } catch (e: Exception) { null } }

@@ -148,6 +148,8 @@ object Policy {
             changed = true
         }
         for ((id, list) in Defaults.APP_SEEDS) for (pkg in list) if (pkg in installed) add(id, pkg)
+        // 自作アプリ（Anki2・行軍表など）は勉強の棚へ。強い籠城でも開いている
+        for (pkg in installed) if (pkg.startsWith("com.nisenonamae.") && pkg != ctx.packageName) add("apps", pkg)
         for (pkg in s.oldBlockedApps) if (pkg in installed) add("video", pkg)
         for (pkg in installed) {
             val cat = try { pm.getApplicationInfo(pkg, 0).category } catch (e: Exception) { -1 }

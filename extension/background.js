@@ -10,6 +10,7 @@ const WAIT_PAGE = chrome.runtime.getURL('wait.html');
 const MAX_LOCK_MIN = LOCK_MAX_MIN;      // 打ち間違いで閉じ込められないための上限（24時間）          // 打ち間違いで閉じ込められないための上限
 const OFFLINE_GRACE = 6 * 3600e3;      // ネットにつながらないまま終了時刻を6時間過ぎたら解除
 const PASS_MIN = 15;                   // 10秒待ちを通ったら、そのサイトは15分開く
+const CANCEL_MIN = 3;                  // 予定で始まった籠城は、最初の3分だけ取り消せる（消し忘れた予定のため）
 const REWARD_RATE = 0.2;               // 籠城50分でごほうび10分
 const REWARD_CAP = 120;
 const DEV = /CrOS/.test(navigator.userAgent) ? 'cb' : 'mac';
@@ -50,6 +51,7 @@ const DEFAULTS = {
   shelves: null, exceptions: [], sets: DEFAULT_SETS, plans: [],
   updatedAt: 0, stamps: {},
   lockSnap: null,
+  lockKey: '', cancelUntil: 0, cancelledKeys: [], pendingPlans: null,
   passes: {},
   reward: { bal: 0, on: false, at: 0 },
   stats: { locks: [], attempts: {} },
@@ -232,13 +234,18 @@ async function evaluate() {
   return s;
 }
 
-async function endLock() {
+async function endLock(cancelled) {
   const s = await getState();
-  const mins = Math.max(0, (s.lockUntil - s.lockStart) / 60e3);
-  const reward = { ...s.reward, bal: Math.min(REWARD_CAP, (s.reward.bal || 0) + mins * REWARD_RATE) };
-  const locks = [...(s.stats.locks || []), { start: s.lockStart, end: s.lockUntil, str: s.strength }].slice(-200);
-  await chrome.storage.local.set({ lockUntil: 0, lockStart: 0, lockSnap: null, reward, stats: { ...s.stats, locks } });
+  const patch = { lockUntil: 0, lockStart: 0, lockSnap: null, lockKey: '', cancelUntil: 0 };
+  if (!cancelled) {                              // 取り消したときは、ごほうびも記録もつけない
+    const mins = Math.max(0, (s.lockUntil - s.lockStart) / 60e3);
+    patch.reward = { ...s.reward, bal: Math.min(REWARD_CAP, (s.reward.bal || 0) + mins * REWARD_RATE) };
+    patch.stats = { ...s.stats, locks: [...(s.stats.locks || []), { start: s.lockStart, end: s.lockUntil, str: s.strength }].slice(-200) };
+  }
+  await chrome.storage.local.set(patch);
   chrome.alarms.clear('end');
+  // 籠城中に変えた予定は、終わってから効く
+  if (s.pendingPlans) { await chrome.storage.local.set({ pendingPlans: null }); await changed({ plans: s.pendingPlans }); }
   await applyRules();
   await reopenGates();
   notifyUI();
@@ -381,7 +388,9 @@ chrome.windows.onRemoved.addListener(() => {
 chrome.commands.onCommand.addListener(c => { if (c === 'open-launcher') showLauncher(); });
 
 // ---- 籠城の開始 ----
-async function startLock(minutes, strength) {
+// meta.key：予定の目印（取り消しに使う） / meta.cancelUntil：この時刻まで取り消せる / meta.fromShared：ほかの端末から広がってきた
+async function startLock(minutes, strength, meta) {
+  meta = meta || {};
   minutes = Math.min(Math.max(1, Number(minutes) || 0), MAX_LOCK_MIN);
   strength = strength === 2 ? 2 : 1;
   await syncClock();
@@ -404,14 +413,19 @@ async function startLock(minutes, strength) {
   const seen = new Set();
   const uniq = parked.filter(p => !seen.has(p.url) && seen.add(p.url)).slice(-50);
 
+  const extendsLock = until > (s.lockUntil || 0) || str > (s.strength || 0);
   await chrome.storage.local.set({
     lockUntil: until, lockStart: start, strength: str, lockSnap: snap, parked: uniq,
-    reward: { ...s.reward, on: false }, passes: {}
+    reward: { ...s.reward, on: false }, passes: {},
+    lockKey: was ? s.lockKey : (meta.key || ''),
+    cancelUntil: was ? s.cancelUntil : (meta.cancelUntil || 0)
   });
   s = await getState();
   await applyRules(s);
   scheduleEnd(s);
   reportLock(s);
+  // 三台同時：ほかの端末にも広げる（ほかから来たものは送り返さない）
+  if (!meta.fromShared && extendsLock) setTimeout(() => pushSharedLock({ until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil }), 0);
   if (!(await findLauncher()) || !was) await openPopup(LAUNCHER);
   for (const w of wins) { try { await chrome.windows.remove(w.id); } catch (e) {} }
 }
@@ -428,8 +442,10 @@ async function checkPlans() {
     const a = toMin(p.from), b = toMin(p.to);
     if (!(b > a) || nowMin < a || nowMin >= b) continue;
     const endAt = new Date(d); endAt.setHours(Math.floor(b / 60), b % 60, 0, 0);
+    const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}|${p.from}|${p.to}`;
+    if ((s.cancelledKeys || []).includes(key)) continue;              // 始まりに取り消した予定は、もう始めない
     if (isLocked(s) && s.lockUntil >= endAt.getTime() - 60e3 && s.strength >= p.str) continue;
-    await startLock(Math.ceil((endAt.getTime() - nowOf(s)) / 60e3), p.str);
+    await startLock(Math.ceil((endAt.getTime() - nowOf(s)) / 60e3), p.str, { key, cancelUntil: nowOf(s) + CANCEL_MIN * 60e3 });
     return;
   }
 }
@@ -491,6 +507,66 @@ async function syncNow(force) {
   } finally { syncing = false; }
 }
 
+// ---- 三台同時：籠城を3台に広げる（notion-daily の rojo/lock.json）----
+// ・終わる時刻は延ばすことしかできない（取り消しは、予定で始まって3分以内のものだけ）
+const LOCK_PATH = 'rojo/lock.json';
+async function readShared(token) {
+  const r = await gh(token, 'GET', null, LOCK_PATH);
+  if (r.status === 404) return { data: null, sha: undefined };
+  if (r.status !== 200) throw new Error('GitHub ' + r.status);
+  const j = await r.json();
+  let data = null;
+  try { data = JSON.parse(b64dec(j.content)); } catch (e) {}
+  return { data, sha: j.sha };
+}
+async function writeShared(token, mutate) {
+  for (let i = 0; i < 3; i++) {
+    const { data, sha } = await readShared(token);
+    const next = mutate(data || { until: 0, strength: 1, key: '', cancelUntil: 0, cancelled: [] });
+    if (!next) return;
+    const p = await gh(token, 'PUT', { message: '籠城：三台同時', content: b64enc(JSON.stringify(next)), sha }, LOCK_PATH);
+    if (p.ok) { signal('lock'); return; }
+    if (p.status !== 409 && p.status !== 422) return;
+  }
+}
+async function pushSharedLock(e) {
+  const s = await getState();
+  if (!s.sync.token) return;
+  const now = nowOf(s);
+  try {
+    await writeShared(s.sync.token, r => {
+      const active = r.until > now;
+      if (active && r.until >= e.until && r.strength >= e.strength) return null;   // もう同じか長い
+      const longer = !active || e.until >= r.until;
+      return {
+        until: active ? Math.max(r.until, e.until) : e.until,
+        strength: active ? Math.max(r.strength, e.strength) : e.strength,
+        key: longer ? e.key : r.key,
+        cancelUntil: longer ? e.cancelUntil : r.cancelUntil,
+        cancelled: (r.cancelled || []).slice(-20),
+        by: DEV
+      };
+    });
+  } catch (err) {}
+}
+async function pullSharedLock(token) {
+  const { data: r } = await readShared(token);
+  if (!r) return;
+  await serial(async () => {
+    const s = await getState();
+    const now = nowOf(s);
+    const cancelled = [...new Set([...(s.cancelledKeys || []), ...(r.cancelled || [])])].slice(-30);
+    await chrome.storage.local.set({ cancelledKeys: cancelled });
+    // ほかの端末で取り消された予定の籠城（3分以内）は、ここでも終える
+    if (isLocked(s) && s.lockKey && cancelled.includes(s.lockKey) && now < (s.cancelUntil || 0) + 60e3) { await endLock(true); return; }
+    if (r.until > now && !(r.key && cancelled.includes(r.key)) && (!isLocked(s) || s.lockUntil < r.until - 30e3 || s.strength < r.strength)) {
+      await startLock(Math.ceil((r.until - now) / 60e3), r.strength, { key: r.key, cancelUntil: r.cancelUntil, fromShared: true });
+      await enforceTabs();
+      notifyUI();
+    }
+  });
+}
+
 async function syncOnce(force) {
   const token = (await getState()).sync.token;
   if (!token) return;
@@ -526,6 +602,7 @@ async function syncOnce(force) {
       else signal('sync');                                                 // ほかの端末にすぐ知らせる
     }
     await pullPhoneApps(token, force);
+    await pullSharedLock(token);
     await setSync({ ok: true, err: '' });
   } catch (e) {
     await setSync({ ok: false, err: String(e.message || e) });
@@ -546,7 +623,7 @@ function listen() {
   } catch (e) { ws = null; }
 }
 async function onSignal(msg) {
-  if (msg === 'sync' || msg === 'all') await syncNow(true);
+  if (msg === 'sync' || msg === 'all' || msg === 'lock') await syncNow(true);
   if (msg === 'ui' || msg === 'all') await reloadScreens();
   if (msg === 'pull' || msg === 'all') {
     for (let i = 0; i < 24; i++) { await sleep(5000); await selfUpdate(); }   // Mac の見張り役が git pull したら読み込み直す
@@ -604,6 +681,8 @@ function view(s) {
     now: nowOf(s),
     lockStart: s.lockStart,
     lockUntil: s.lockUntil,
+    cancelUntil: c.locked && s.lockKey ? s.cancelUntil : 0,
+    pendingPlans: s.pendingPlans,
     strength: s.strength,
     shelves: s.shelves,
     lockSnap: s.lockSnap,
@@ -701,7 +780,22 @@ async function handle(m, sender, later) {
         await changed({ exceptions: (s.exceptions || []).filter(x => x !== m.url) });
         break;
       case 'setPlans':
-        if (Array.isArray(m.plans) && !planProblem(m.plans)) await changed({ plans: m.plans });   // 決まりを破る予定は保存しない
+        if (Array.isArray(m.plans) && !planProblem(m.plans)) {         // 決まりを破る予定は保存しない
+          if (locked) await chrome.storage.local.set({ pendingPlans: m.plans });   // 籠城中に変えた予定は、終わってから効く
+          else await changed({ plans: m.plans });
+        }
+        break;
+      case 'cancelLock':                 // 予定で始まった籠城を、最初の3分だけ取り消す
+        if (locked && s.lockKey && nowOf(s) < s.cancelUntil) {
+          const key = s.lockKey;
+          await chrome.storage.local.set({ cancelledKeys: [...(s.cancelledKeys || []), key].slice(-30) });
+          await endLock(true);
+          if (s.sync.token) later(() => writeShared(s.sync.token, r => {
+            const next = { ...r, cancelled: [...new Set([...(r.cancelled || []), key])].slice(-20) };
+            if (r.key === key) next.until = Math.min(r.until, nowOf(s));
+            return next;
+          }).catch(() => {}));
+        }
         break;
       case 'setSets':
         await changed({ sets: m.sets });

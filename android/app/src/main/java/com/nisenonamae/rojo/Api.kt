@@ -104,8 +104,12 @@ object Api {
             }
             "setPlans" -> {
                 val plans = m.optJSONArray("plans") ?: JSONArray()
-                if (Rules.problem(Rules.list(plans)) == null) { val o = s.settings; o.put("plans", plans); changed(ctx, s, o) }   // 決まりを破る予定は保存しない
+                if (Rules.problem(Rules.list(plans)) == null) {      // 決まりを破る予定は保存しない
+                    if (locked) { s.pendingPlans = plans; notifyChanged() }   // 籠城中に変えた予定は、終わってから効く
+                    else { val o = s.settings; o.put("plans", plans); changed(ctx, s, o) }
+                }
             }
+            "cancelLock" -> Lock.cancel(ctx)
             "setSets" -> { val o = s.settings; o.put("sets", m.optJSONArray("sets") ?: JSONArray()); changed(ctx, s, o) }
             "reward" -> if (!locked) {
                 Lock.settleReward(s)
@@ -182,6 +186,8 @@ object Api {
             .put("api", 3).put("device", "phone")
             .put("locked", c.locked).put("now", Lock.now(s))
             .put("lockStart", s.lockStart).put("lockUntil", s.lockUntil).put("strength", s.strength)
+            .put("cancelUntil", if (c.locked && s.lockKey.isNotEmpty()) s.cancelUntil else 0)
+            .put("pendingPlans", s.pendingPlans ?: JSONObject.NULL)
             .put("shelves", o.optJSONArray("shelves")).put("lockSnap", s.lockSnap ?: JSONObject.NULL)
             .put("exceptions", o.optJSONArray("exceptions") ?: JSONArray())
             .put("sets", o.optJSONArray("sets") ?: JSONArray()).put("plans", o.optJSONArray("plans") ?: JSONArray())
