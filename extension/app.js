@@ -196,6 +196,8 @@ function setMin(m) {
   if (st && st.locked) return;
   $('#num').textContent = min < 60 ? min : `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}`;
   $('#unit').textContent = min < 60 ? '分' : '時間';
+  const gl = $('#golab');
+  if (gl && !goDone) gl.innerHTML = `${ic('lock', 22)}<span>${min < 60 ? min : `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}`}</span>`;
   dial(min % LAP === 0 ? 1 : (min % LAP) / LAP);
   laps(Math.floor((min - 1) / LAP));
 }
@@ -385,11 +387,40 @@ svg.addEventListener('pointerdown', e => {
     return;
   }
   const a = angleMin(e);
-  if (a === null) { startLock(); return; }
+  if (a === null) return;                            // 真ん中を押しても始めない（始めるのは下の鍵ボタンを長押し）
   lap = Math.max(0, Math.round((min - a) / LAP));
   prevA = a;
   drag = true; svg.setPointerCapture(e.pointerId); dragTo(a);
 });
+// 籠城を始める：鍵ボタンを0.8秒押したままにする（触れただけでは始まらない）
+const HOLD_MS = 800;
+let goT0 = 0, goRaf = 0, goDone = false;
+const goBtn = $('#go'), goFill = $('#gofill');
+function goReset() {
+  cancelAnimationFrame(goRaf);
+  goFill.style.transition = 'width .2s'; goFill.style.width = '0';
+  goBtn.classList.remove('full'); goDone = false; setMin(min);
+}
+function goStep() {
+  const f = Math.min(1, (performance.now() - goT0) / HOLD_MS);
+  goFill.style.width = f * 100 + '%';
+  if (f >= 1) {
+    goDone = true; goBtn.classList.add('full');
+    if (navigator.vibrate) navigator.vibrate(30);
+    startLock().finally(() => setTimeout(goReset, 600));
+    return;
+  }
+  goRaf = requestAnimationFrame(goStep);
+}
+goBtn.addEventListener('pointerdown', e => {
+  if (goDone || !st || st.locked) return;
+  goFill.style.transition = 'none'; goT0 = performance.now();
+  try { goBtn.setPointerCapture(e.pointerId); } catch (err) {}
+  goRaf = requestAnimationFrame(goStep);
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => goBtn.addEventListener(ev, () => { if (!goDone) goReset(); }));
+goBtn.addEventListener('contextmenu', e => e.preventDefault());   // スマホの長押しメニューを出さない
+
 async function startLock() {
   const r = await send({ type: 'start', minutes: min, strength: str, live: liveSel });
   if (r && r.err) { go(0); shake($('#setup') || svg); }
