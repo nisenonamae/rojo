@@ -1,5 +1,7 @@
 // 籠城 — 本体（見張りの核）
-// ・サイトは「棚」に分け、棚ごとに「ふだん／ふつうの籠城／強い籠城」で 開く・10秒待ち・閉じる を決める（端末ごとに別々）
+// ・サイトは「棚」に分け、棚ごとに「ふだん」の 開く・10秒待ち・閉じる を決める（端末ごとに別々）
+// ・セッション（Freedom と同じ考え方）：ブロックリストを選んで始める。決まり（閉じるもの・開けるもの）は始めたときに写し取り、
+//   いくつ重なっても「閉じるほう」に合わせる。セッションは延ばす・強めることしかできない
 // ・籠城中は普通の窓を「集中窓」（ツールバーのない窓）へ移し、拡張機能の管理ページなどは開かせない
 // ・閉じるのは Chrome 本体のルール（declarativeNetRequest）なので、この拡張機能を止めてもルールは残る
 // ・設定は GitHub（notion-daily の rojo/settings.json）で3台に配る。トークンはこの端末の中だけに置く
@@ -50,6 +52,9 @@ const DEFAULTS = {
   shelves: null, exceptions: [], sets: DEFAULT_SETS, plans: [],
   updatedAt: 0, stamps: {},
   lockSnap: null,
+  sessions: [],      // この端末で動いているセッション
+  blocklists: null,  // ブロックリスト（3台で共通）
+  listUsed: {},      // ブロックリストを最後に使った時刻（並べる順）
   live: [],          // 配信者 [{id, p:'twitch'|'youtube'|'kick', ch, name, ok}]（ok＝籠城中も見てよい）
   liveOk: false,     // この籠城で配信を見てよいか
   liveVids: {},
@@ -81,8 +86,22 @@ async function getState() {
     if (extra.length) s.shelves.find(x => x.id === 'video').sites.push(...extra);
     await chrome.storage.local.set({ shelves: s.shelves });
   }
+  if (!s.blocklists) {                 // はじめて：ふつう・強い を、同じ中身のブロックリストにする（印はつけない＝ほかの端末のものがあればそちらが勝つ）
+    s.blocklists = migrateLists(s.shelves);
+    s.plans = (s.plans || []).map(migratePlan);
+    s.sets = (s.sets || []).map(x => x.lists ? x : { ...x, lists: [x.str === 2 ? 'strong' : 'normal'] });
+    await chrome.storage.local.set({ blocklists: s.blocklists, plans: s.plans, sets: s.sets });
+  }
   return s;
 }
+function migrateLists(shelves) {
+  const lv = (sh, i) => ((sh.levels && (sh.levels.mac || sh.levels.cb || sh.levels.phone)) || [1, 1, 0])[i];
+  return [
+    { id: 'normal', name: 'ふつう', icon: 'door-off', color: '#e0a83e', mode: 'block', shelves: shelves.filter(sh => lv(sh, 1) === 0).map(sh => sh.id), items: [], pin: true },
+    { id: 'strong', name: '強い', icon: 'wall', color: '#e06a5a', mode: 'allow', shelves: shelves.filter(sh => lv(sh, 2) === 1).map(sh => sh.id), items: [], pin: true }
+  ];
+}
+const migratePlan = p => p.lists ? p : { ...p, id: p.id || Math.random().toString(36).slice(2, 9), lists: [p.str === 2 ? 'strong' : 'normal'] };
 const nowOf = s => Date.now() + (s.clockOffset || 0);
 const isLocked = s => nowOf(s) < s.lockUntil;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -112,28 +131,44 @@ const hostOf = e => e.split('/')[0];
 const RANK = { 0: 2, 2: 1, 1: 0 };
 const stronger = (a, b) => (a === undefined ? b : RANK[b] > RANK[a] ? b : a);
 
+// 今動いているセッション（終わりの時刻を過ぎたものは evaluate が片づける）
+const activeSessions = s => (s.sessions || []).filter(x => x && x.until > nowOf(s));
+
 function compute(s) {
   const locked = isLocked(s);
-  const idx = locked ? s.strength : 0;
+  const act = locked ? activeSessions(s) : [];
   const now = nowOf(s);
   const rewardOn = !locked && s.reward.on && s.reward.bal > 0;
-  // 籠城中は「始めたときの設定」と「今の設定」の、閉じるほうを使う（途中で緩めても籠城が終わるまで効かない）
-  const lists = locked && s.lockSnap ? [s.shelves, s.lockSnap.shelves] : [s.shelves];
   const st = {};
-  for (const list of lists) for (const sh of list) {
+  // ふだんの決まり（籠城中も効く。10秒待ちはセッション中は閉じる）
+  for (const sh of s.shelves) {
     const L = (sh.levels && sh.levels[DEV]) || [1, 1, 0];
     for (const e of sh.sites) {
       if (e.startsWith('app:')) continue;          // スマホのアプリはスマホだけが見る
-      let v = L[idx] ?? 0;
+      let v = L[0] ?? 1;
       if (locked && v === 2) v = 0;
       if (!locked && v !== 1 && rewardOn && sh.group !== 'ban') v = 1;
       if (!locked && v !== 1 && (s.passes[e] || 0) > now) v = 1;
       st[e] = stronger(st[e], v);
     }
   }
+  // セッション：閉じるものは閉じる。「これだけ開ける」があれば、どのセッションでも開いているものだけ開く
+  let strong = false, allowSet = null;
+  for (const x of act) {
+    for (const e of x.block || []) if (!e.startsWith('app:')) st[e] = 0;
+    if (x.mode === 'allow') {
+      strong = true;
+      const A = new Set(x.allow || []);
+      allowSet = allowSet ? new Set([...allowSet].filter(e => A.has(e))) : A;
+    }
+  }
+  if (strong) {
+    for (const e in st) if (st[e] === 1 && !allowSet.has(e)) st[e] = 0;
+    for (const e of allowSet) if (!e.startsWith('app:') && st[e] !== 0) st[e] = 1;
+  }
   let ex = s.exceptions || [];
-  if (locked && s.lockSnap) ex = ex.filter(x => (s.lockSnap.exceptions || []).includes(x));
-  return { locked, idx, strong: locked && s.strength === 2, st, ex, rewardOn };
+  for (const x of act) { const E = new Set(x.ex || []); ex = ex.filter(y => E.has(y)); }   // 例外は、始めたときにもあったものだけ
+  return { locked, strong, st, ex, rewardOn, act };
 }
 
 // ---- 配信：籠城の配信の画面に映すものだけ通す ----
@@ -154,9 +189,9 @@ function liveAllowed(s) {
   const locked = isLocked(s);
   let list = (s.live || []).filter(x => x && chOk(x.p, x.ch));
   if (locked) {
-    if (!s.liveOk) return [];
-    const snap = (s.lockSnap && s.lockSnap.live) || [];          // 籠城を始めたときに「籠城中もOK」だった人だけ
-    list = list.filter(x => x.ok && snap.some(y => y.id === x.id && y.ok && y.ch === x.ch && y.p === x.p));
+    const act = activeSessions(s);
+    if (act.some(x => !x.live)) return [];                      // どれか1つでも「配信だめ」ならだめ
+    list = list.filter(x => x.ok && act.every(y => (y.liveIds || []).includes(x.id)));   // 始めたときに「籠城中もOK」だった人だけ
   }
   return list;
 }
@@ -252,18 +287,32 @@ function reportLock(s) {
 }
 
 function scheduleEnd(s) {
-  if (s.lockUntil) chrome.alarms.create('end', { when: s.lockUntil - (s.clockOffset || 0) + 1000 });
+  const ends = (s.sessions || []).map(x => x.until).filter(u => u > nowOf(s));
+  if (ends.length) chrome.alarms.create('end', { when: Math.min(...ends) - (s.clockOffset || 0) + 1000 });
+}
+
+// ---- セッションの一覧を入れ替える（lockUntil・lockStart は「この端末で一番遅い終わり／一番早い始まり」）----
+async function setSessions(list, extra) {
+  const ls = list.filter(x => x && x.until);
+  const lockUntil = ls.length ? Math.max(...ls.map(x => x.until)) : 0;
+  const lockStart = ls.length ? Math.min(...ls.map(x => x.start || x.until)) : 0;
+  await chrome.storage.local.set({ sessions: ls, lockUntil, lockStart, ...(extra || {}) });
 }
 
 // ---- 状態の見直し（イベントのたびに呼ぶ）----
 async function evaluate() {
   let s = await getState();
-  if (s.lockUntil && nowOf(s) >= s.lockUntil) {
-    const ok = await syncClock();          // 終了の判定だけは、ネットの時刻で確かめてから
+  const n = nowOf(s);
+  if ((s.sessions || []).some(x => n >= x.until)) {
+    const ok = await syncClock();          // 終わりの判定は、ネットの時刻で確かめてから
     s = await getState();
-    const offlineTooLong = Date.now() > s.lockUntil + OFFLINE_GRACE;
-    if (nowOf(s) >= s.lockUntil && (ok || offlineTooLong)) {
-      await endLock();
+    const keep = [], ended = [];
+    for (const x of s.sessions || []) {
+      const over = nowOf(s) >= x.until && (ok || Date.now() > x.until + OFFLINE_GRACE);
+      (over ? ended : keep).push(x);
+    }
+    if (ended.length) {
+      await finishSessions(s, ended, keep, false);
       return getState();
     }
     await applyRules(s);
@@ -276,21 +325,37 @@ async function evaluate() {
   return s;
 }
 
+// 終わったセッションを片づける（cancelled：取り消し＝ごほうびも記録もつけない）
+async function finishSessions(s, ended, keep, cancelled) {
+  const patch = {};
+  if (!cancelled) {
+    let bal = s.reward.bal || 0;
+    const locks = (s.stats.locks || []).slice();
+    for (const x of ended) {
+      const mins = Math.max(0, (Math.min(x.until, nowOf(s)) - (x.start || x.until)) / 60e3);
+      bal = Math.min(REWARD_CAP, bal + mins * REWARD_RATE);
+      locks.push({ start: x.start, end: Math.min(x.until, nowOf(s)), color: x.color });
+    }
+    patch.reward = { ...s.reward, bal };
+    patch.stats = { ...s.stats, locks: locks.slice(-200) };
+  }
+  await setSessions(keep, patch);
+  chrome.alarms.clear('end');
+  const now = await getState();
+  if (!isLocked(now)) {
+    await chrome.storage.local.set({ lockSnap: null, lockKey: '', cancelUntil: 0, liveOk: false, strength: 1 });
+    if (s.pendingPlans) { await chrome.storage.local.set({ pendingPlans: null }); await changed({ plans: s.pendingPlans }); }  // セッション中に変えたスケジュールは、終わってから効く
+    await applyRules();
+    await reopenGates();
+  } else {
+    scheduleEnd(now);
+    await applyRules();
+  }
+  notifyUI();
+}
 async function endLock(cancelled) {
   const s = await getState();
-  const patch = { lockUntil: 0, lockStart: 0, lockSnap: null, lockKey: '', cancelUntil: 0, liveOk: false };
-  if (!cancelled) {                              // 取り消したときは、ごほうびも記録もつけない
-    const mins = Math.max(0, (s.lockUntil - s.lockStart) / 60e3);
-    patch.reward = { ...s.reward, bal: Math.min(REWARD_CAP, (s.reward.bal || 0) + mins * REWARD_RATE) };
-    patch.stats = { ...s.stats, locks: [...(s.stats.locks || []), { start: s.lockStart, end: s.lockUntil, str: s.strength }].slice(-200) };
-  }
-  await chrome.storage.local.set(patch);
-  chrome.alarms.clear('end');
-  // 籠城中に変えた予定は、終わってから効く
-  if (s.pendingPlans) { await chrome.storage.local.set({ pendingPlans: null }); await changed({ plans: s.pendingPlans }); }
-  await applyRules();
-  await reopenGates();
-  notifyUI();
+  await finishSessions(s, s.sessions || [], [], !!cancelled);
 }
 
 // ---- ごほうび時間 ----
@@ -429,64 +494,88 @@ chrome.windows.onRemoved.addListener(() => {
 
 chrome.commands.onCommand.addListener(c => { if (c === 'open-launcher') showLauncher(); });
 
-// ---- 籠城の開始 ----
-// meta.key：予定の目印（取り消しに使う） / meta.cancelUntil：この時刻まで取り消せる / meta.fromShared：ほかの端末から広がってきた
-async function startLock(minutes, strength, meta) {
-  meta = meta || {};
-  minutes = Math.min(Math.max(1, Number(minutes) || 0), MAX_LOCK_MIN);
-  strength = strength === 2 ? 2 : 1;
+// ---- セッションを足す・合わせる ----
+// sess：{ id, key, devs, until, mode, block, allow, lists, color, live, liveIds, ex, cancelUntil }
+// fromShared：ほかの端末から届いた（送り返さない）
+const MAX_ENTRIES = 3000;
+function cleanSession(x, s) {
+  const n = nowOf(s);
+  const arr = v => (Array.isArray(v) ? v : []).map(String).slice(0, MAX_ENTRIES);
+  return {
+    id: String(x.id || '').slice(0, 80), key: String(x.key || '').slice(0, 120),
+    devs: arr(x.devs).filter(d => DEVS.includes(d)),
+    start: Number(x.start) || n,
+    until: Math.min(Number(x.until) || 0, n + (MAX_LOCK_MIN + 2) * 60e3),     // 24時間より先へは延ばせない
+    mode: x.mode === 'allow' ? 'allow' : 'block',
+    block: arr(x.block), allow: arr(x.allow), lists: arr(x.lists).slice(0, 50),
+    color: /^#[0-9a-f]{6}$/i.test(x.color || '') ? x.color : '#e0a83e',
+    live: x.live === true, liveIds: arr(x.liveIds), ex: arr(x.ex),
+    cancelUntil: Number(x.cancelUntil) || 0
+  };
+}
+async function addSession(raw, fromShared) {
   await syncClock();
   let s = await getState();
+  const sess = cleanSession(raw, s);
+  if (!sess.id || sess.until <= nowOf(s)) return false;
+  if (sess.key && (s.cancelledKeys || []).includes(sess.key)) return false;
+  const mine = sess.devs.includes(DEV);
+  const list = (s.sessions || []).filter(x => x.until > nowOf(s));
+  const i = list.findIndex(x => x.id === sess.id);
+  let next = null;
+  if (i >= 0) {
+    next = mergeSession(list[i], sess);
+    if (sameSession(next, list[i])) return false;                  // 何も変わらない
+    list[i] = next;
+  } else if (mine) {
+    next = { ...sess, start: nowOf(s) };
+    list.push(next);
+  }
+  // 自分の端末が入っていないセッションは、ほかの端末に広げるだけ
+  if (!fromShared) brainEvent({ type: 'sessionStarted', session: next || sess });
+  if (!next) return false;
+
   await settleReward(s);
   s = await getState();
-  const n = nowOf(s);
   const was = isLocked(s);
-  const until = Math.max(s.lockUntil || 0, n + minutes * 60e3);   // 延ばせても縮められない
-  const start = was ? s.lockStart : n;
-  const str = was ? Math.max(s.strength, strength) : strength;      // 強めることはできても弱められない
-  const snap = was && s.lockSnap ? s.lockSnap : { shelves: clone(s.shelves), exceptions: clone(s.exceptions || []), live: clone(s.live || []) };
-  const liveOk = was ? (!!s.liveOk && meta.live === true) : meta.live === true;   // 配信は「見てよい」から「だめ」にしかできない
-
-  const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
-  const parked = (s.parked || []).slice();
-  for (const w of wins) {
-    if (w.incognito) continue;
-    for (const t of w.tabs || []) if (t.url && /^https?:/.test(t.url)) parked.push({ title: t.title || t.url, url: t.url });
+  let parked = s.parked || [], wins = [];
+  if (!was) {
+    wins = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
+    parked = parked.slice();
+    for (const w of wins) {
+      if (w.incognito) continue;
+      for (const t of w.tabs || []) if (t.url && /^https?:/.test(t.url)) parked.push({ title: t.title || t.url, url: t.url });
+    }
+    const seen = new Set();
+    parked = parked.filter(p => !seen.has(p.url) && seen.add(p.url)).slice(-50);
   }
-  const seen = new Set();
-  const uniq = parked.filter(p => !seen.has(p.url) && seen.add(p.url)).slice(-50);
-
-  const extendsLock = until > (s.lockUntil || 0) || str > (s.strength || 0) || (was && !!s.liveOk && !liveOk);
-  await chrome.storage.local.set({
-    lockUntil: until, lockStart: start, strength: str, lockSnap: snap, parked: uniq, liveOk,
-    reward: { ...s.reward, on: false }, passes: {},
-    lockKey: was ? s.lockKey : (meta.key || ''),
-    cancelUntil: was ? s.cancelUntil : (meta.cancelUntil || 0)
-  });
+  await setSessions(list, { parked, reward: { ...s.reward, on: false }, passes: {} });
   s = await getState();
   await applyRules(s);
   scheduleEnd(s);
   reportLock(s);
-  // 三台同時：ほかの端末にも広げる（ほかから来たものは送り返さない）
-  if (!meta.fromShared && extendsLock) brainEvent({ type: 'lockStarted', lock: { until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil, live: !!s.liveOk } });
-  if (!(await findLauncher()) || !was) await openPopup(LAUNCHER);
-  for (const w of wins) { try { await chrome.windows.remove(w.id); } catch (e) {} }
+  if (!was) {
+    if (!(await findLauncher())) await openPopup(LAUNCHER);
+    for (const w of wins) { try { await chrome.windows.remove(w.id); } catch (e) {} }
+  }
+  return true;
 }
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 // ---- 予定（決めた曜日と時間に、自動で籠城）----
-function duePlan(s) {                       // 今始まるべき予定（なければ null）
+function duePlan(s) {                       // 今始まるべきスケジュール（なければ null）
   const d = new Date(nowOf(s));
   const day = (d.getDay() + 6) % 7;          // 月=0
   const nowMin = d.getHours() * 60 + d.getMinutes();
   const toMin = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0); };
-  for (const p of validPlans(s.plans)) {          // 決まりを守る予定だけ使う
+  for (const p of validPlans(s.plans)) {          // 決まりを守るスケジュールだけ使う
     if (!p.dv || !p.dv[DEVS.indexOf(DEV)] || !p.days || !p.days[day]) continue;
     const a = toMin(p.from), b = toMin(p.to);
     if (!(b > a) || nowMin < a || nowMin >= b) continue;
     const endAt = new Date(d); endAt.setHours(Math.floor(b / 60), b % 60, 0, 0);
-    const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}|${p.from}|${p.to}`;
-    if ((s.cancelledKeys || []).includes(key)) continue;              // 始まりに取り消した予定は、もう始めない
-    if (isLocked(s) && s.lockUntil >= endAt.getTime() - 60e3 && s.strength >= p.str && (p.live === true || !s.liveOk)) continue;
+    const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}|${p.id || p.from + '-' + p.to}`;
+    if ((s.cancelledKeys || []).includes(key)) continue;              // 始まりに取り消したものは、もう始めない
+    if (activeSessions(s).some(x => x.id === 'plan:' + key)) continue;
     return { p, key, endAt: endAt.getTime() };
   }
   return null;
@@ -512,12 +601,22 @@ async function checkPlans() {
   const s = await getState();
   const due = duePlan(s);
   if (!due) return;
-  await startLock(Math.ceil((due.endAt - nowOf(s)) / 60e3), due.p.str, { key: due.key, cancelUntil: nowOf(s) + CANCEL_MIN * 60e3, live: due.p.live === true });
+  const p = migratePlan(due.p);
+  const r = sessionRules(p.lists || [], s);
+  // スケジュールのセッションは、そのスケジュールに入っている端末どうしで同じもの（同じ id）
+  await addSession({
+    id: 'plan:' + due.key, key: due.key,
+    devs: DEVS.filter((d, i) => p.dv && p.dv[i]),
+    until: due.endAt, ...r, live: p.live === true,
+    liveIds: (s.live || []).filter(x => x.ok).map(x => x.id),
+    ex: (s.exceptions || []).slice(),
+    cancelUntil: nowOf(s) + CANCEL_MIN * 60e3
+  });
 }
 
 // ---- 設定（GitHub への同期は頭脳が受け持つ）----
-const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'live', 'stamps', 'updatedAt'];
-const pickSettings = s => ({ shelves: s.shelves, exceptions: s.exceptions || [], sets: s.sets || [], plans: s.plans || [], live: s.live || [], stamps: s.stamps || {}, updatedAt: s.updatedAt || 0 });
+const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'live', 'blocklists', 'stamps', 'updatedAt'];
+const pickSettings = s => ({ shelves: s.shelves, exceptions: s.exceptions || [], sets: s.sets || [], plans: s.plans || [], live: s.live || [], blocklists: s.blocklists || [], stamps: s.stamps || {}, updatedAt: s.updatedAt || 0 });
 
 async function gh(token, method, body, path) {
   const r = await fetch(`https://api.github.com/repos/${REPO}/contents/${path || SETTINGS_PATH}`, {
@@ -575,6 +674,7 @@ const sanitizeSettings = o => ({
   sets: Array.isArray(o.sets) ? o.sets : [],
   plans: Array.isArray(o.plans) ? o.plans : [],
   live: Array.isArray(o.live) ? o.live : [],
+  blocklists: Array.isArray(o.blocklists) && o.blocklists.length ? o.blocklists : undefined,
   stamps: o.stamps && typeof o.stamps === 'object' ? o.stamps : {},
   updatedAt: Number(o.updatedAt) || 0
 });
@@ -587,7 +687,8 @@ async function handleBrain(m) {
       return {
         device: DEV, now: nowOf(s), locked: isLocked(s), hasToken: !!s.sync.token,
         settings: pickSettings(s),
-        lock: { until: s.lockUntil, start: s.lockStart || 0, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil, live: !!s.liveOk },
+        lock: { until: s.lockUntil, start: s.lockStart || 0, color: mainSession(s) ? mainSession(s).color : '', live: activeSessions(s).every(x => x.live) },
+        sessions: activeSessions(s),
         cancelledKeys: s.cancelledKeys || [],
         sync: { ok: s.sync.ok, lastPull: s.sync.lastPull || 0 },
         appsPull: s.appsPull || 0, phoneAppsCount: (s.phoneApps || []).length
@@ -608,33 +709,27 @@ async function handleBrain(m) {
         const cur = pickSettings(await getState());
         const next = sanitizeSettings(m.settings || {});
         if (!next.shelves.length || sameSettings(next, cur)) return;
+        if (!next.blocklists) delete next.blocklists;
+        next.plans = next.plans.map(migratePlan);
         await chrome.storage.local.set(next);
         await applyRules();
         await enforceTabs();
         notifyUI();
       });
       return { ok: true };
-    case 'b:startShared':          // ほかの端末で始まった籠城をここでも（延ばすことしかできない・24時間まで）
+    case 'b:session':              // ほかの端末から届いたセッション（延ばす・強めることしかできない・24時間まで）
       await serial(async () => {
-        const st = await getState();
-        const now = nowOf(st);
-        const until = Math.min(Number(m.until) || 0, now + (MAX_LOCK_MIN + 1) * 60e3);
-        const str = m.strength === 2 ? 2 : 1;
-        if (until <= now) return;
-        if (m.key && (st.cancelledKeys || []).includes(m.key)) return;
-        const live = m.live === true;
-        if (isLocked(st) && st.lockUntil >= until - 30e3 && st.strength >= str && (live || !st.liveOk)) return;
-        await startLock(Math.ceil((until - now) / 60e3), str, { key: m.key || '', cancelUntil: Number(m.cancelUntil) || 0, fromShared: true, live });
-        await enforceTabs();
-        notifyUI();
+        if (await addSession(m.session || {}, true)) { await enforceTabs(); notifyUI(); }
       });
       return { ok: true };
-    case 'b:cancelled':            // ほかの端末で取り消された予定（取り消せるのは、予定で始まって3分以内の籠城だけ）
+    case 'b:cancelled':            // ほかの端末で取り消されたスケジュール（取り消せるのは、始まって3分以内のものだけ）
       await serial(async () => {
         const st = await getState();
         const keys = [...new Set([...(st.cancelledKeys || []), ...(m.keys || []).map(String)])].slice(-30);
         await chrome.storage.local.set({ cancelledKeys: keys });
-        if (isLocked(st) && st.lockKey && keys.includes(st.lockKey) && nowOf(st) < (st.cancelUntil || 0) + 60e3) await endLock(true);
+        const n = nowOf(st);
+        const drop = (st.sessions || []).filter(x => x.key && keys.includes(x.key) && n < (x.cancelUntil || 0) + 60e3);
+        if (drop.length) await finishSessions(st, drop, (st.sessions || []).filter(x => !drop.includes(x)), true);
       });
       return { ok: true };
     case 'b:setLocal': {           // 頭脳が書けるのは、スマホのアプリ一覧と同期の結果だけ
@@ -686,8 +781,15 @@ function weekStats(s) {
   };
 }
 
+// 一番遅く終わるセッション（画面の輪・色・延長の相手）
+function mainSession(s) {
+  const act = activeSessions(s);
+  return act.length ? act.reduce((a, b) => b.until > a.until ? b : a) : null;
+}
 function view(s) {
   const c = compute(s);
+  const ms = mainSession(s);
+  const cancellable = activeSessions(s).filter(x => x.key && nowOf(s) < (x.cancelUntil || 0));
   return {
     api: 3,
     device: DEV,
@@ -695,16 +797,18 @@ function view(s) {
     now: nowOf(s),
     lockStart: s.lockStart,
     lockUntil: s.lockUntil,
-    cancelUntil: c.locked && s.lockKey ? s.cancelUntil : 0,
+    cancelUntil: cancellable.length ? Math.max(...cancellable.map(x => x.cancelUntil)) : 0,
     pendingPlans: s.pendingPlans,
-    strength: s.strength,
+    sessions: activeSessions(s),
+    main: ms ? { id: ms.id, color: ms.color, start: ms.start, until: ms.until, lists: ms.lists } : null,
+    blocklists: s.blocklists || [],
+    listUsed: s.listUsed || {},
     shelves: s.shelves,
-    lockSnap: s.lockSnap,
     exceptions: s.exceptions,
     sets: s.sets,
     plans: s.plans,
     live: s.live || [],
-    liveOk: c.locked ? !!s.liveOk : true,
+    liveOk: c.locked ? activeSessions(s).every(x => x.live) : true,
     liveNow: liveAllowed(s).map(x => x.id),          // 今この画面で見られる配信者
     parked: s.parked,
     reward: { bal: s.reward.bal, on: c.rewardOn },
@@ -753,10 +857,49 @@ async function handle(m, sender, later) {
       case 'status':
         if (s.sync.token && Date.now() - (s.sync.lastPull || 0) > 60e3) brainEvent({ type: 'syncNow' });
         break;
-      case 'start':
-        await startLock(m.minutes, m.strength, { live: m.live === true });
+      case 'start': {                    // セッションを始める：ブロックリスト・端末・時間を選んで
+        const lists = (Array.isArray(m.lists) ? m.lists : []).map(String);
+        const devs = (Array.isArray(m.devs) ? m.devs : []).filter(d => DEVS.includes(d));
+        const minutes = Math.min(Math.max(1, Number(m.minutes) || 0), MAX_LOCK_MIN);
+        if (!lists.length || !devs.length) return { ...view(s), err: 'pick' };
+        const r = sessionRules(lists, s);
+        await addSession({
+          id: newId(), devs, until: nowOf(s) + minutes * 60e3, ...r,
+          live: m.live === true, liveIds: (s.live || []).filter(x => x.ok).map(x => x.id),
+          ex: (s.exceptions || []).slice()
+        });
+        // 使った順に並べるため、使った時刻を残す（端末の中だけ）
+        const used = { ...(s.listUsed || {}) }; lists.forEach(id => used[id] = Date.now());
+        await chrome.storage.local.set({ listUsed: used });
         await enforceTabs();
         break;
+      }
+      case 'extend': {                   // セッションを延ばす（縮めることはできない・今から24時間まで）
+        const x = activeSessions(s).find(y => y.id === m.id) || mainSession(s);
+        const add = Math.min(Math.max(1, Number(m.minutes) || 0), MAX_LOCK_MIN);
+        if (x) await addSession({ ...x, until: Math.min(x.until + add * 60e3, nowOf(s) + MAX_LOCK_MIN * 60e3) });
+        break;
+      }
+      case 'tighten': {                  // セッション中にブロックリストを強めたら、動いているセッションにも足す（緩む分は合わせるときに捨てられる）
+        for (const x of activeSessions(s)) {
+          const lists = x.lists || [];
+          if (!lists.length) continue;
+          const r = sessionRules(lists, s);
+          await addSession({ ...x, ...r, lists, color: x.color });
+        }
+        await enforceTabs();
+        break;
+      }
+      case 'setLists': {                 // ブロックリストを保存する（消したものは deleted の印を残して、ほかの端末にも消えたと伝える）
+        const list = (Array.isArray(m.lists) ? m.lists : []).slice(0, 300).map(l => ({
+          id: String(l.id || newId()).slice(0, 40), name: String(l.name || '').slice(0, 40), icon: String(l.icon || 'list').slice(0, 40),
+          color: /^#[0-9a-f]{6}$/i.test(l.color || '') ? l.color : '#e0a83e', mode: l.mode === 'allow' ? 'allow' : 'block',
+          shelves: (l.shelves || []).map(String).slice(0, 100), items: (l.items || []).map(String).slice(0, 2000),
+          pin: !!l.pin, ...(l.deleted ? { deleted: true } : {})
+        }));
+        await changed({ blocklists: list });
+        break;
+      }
       case 'open':
         if (locked) await openPopup(m.url);
         else await chrome.tabs.create({ url: m.url });
@@ -814,19 +957,22 @@ async function handle(m, sender, later) {
         await changed({ exceptions: (s.exceptions || []).filter(x => x !== m.url) });
         break;
       case 'setPlans':
-        if (Array.isArray(m.plans) && !planProblem(m.plans)) {         // 決まりを破る予定は保存しない
+        if (Array.isArray(m.plans) && !planProblem(m.plans)) {         // 決まりを破るスケジュールは保存しない
+          m.plans = m.plans.map(migratePlan);
           if (locked) await chrome.storage.local.set({ pendingPlans: m.plans });   // 籠城中に変えた予定は、終わってから効く
           else await changed({ plans: m.plans });
         }
         break;
-      case 'cancelLock':                 // 予定で始まった籠城を、最初の3分だけ取り消す
-        if (locked && s.lockKey && nowOf(s) < s.cancelUntil) {
-          const key = s.lockKey;
-          await chrome.storage.local.set({ cancelledKeys: [...(s.cancelledKeys || []), key].slice(-30) });
-          await endLock(true);
-          brainEvent({ type: 'lockCancelled', key, now: nowOf(s) });
+      case 'cancelLock': {               // スケジュールで始まったセッションを、最初の3分だけ取り消す
+        const n = nowOf(s);
+        const drop = activeSessions(s).filter(x => x.key && n < (x.cancelUntil || 0));
+        if (drop.length) {
+          await chrome.storage.local.set({ cancelledKeys: [...(s.cancelledKeys || []), ...drop.map(x => x.key)].slice(-30) });
+          await finishSessions(s, drop, (s.sessions || []).filter(x => !drop.includes(x)), true);
+          drop.forEach(x => brainEvent({ type: 'lockCancelled', key: x.key, now: n }));
         }
         break;
+      }
       case 'setSets':
         await changed({ sets: m.sets });
         break;

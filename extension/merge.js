@@ -17,6 +17,7 @@ function flatSettings(set) {
   m.sets = JSON.stringify(set.sets || []);
   m.plans = JSON.stringify(set.plans || []);
   if (set.live && set.live.length) m.live = JSON.stringify(set.live);      // 配信者（空なら項目を作らない：古い版と同じに見えるように）
+  for (const l of set.blocklists || []) if (l && l.id) m[`bl:${l.id}`] = JSON.stringify(l);   // ブロックリストは1つずつ（2台で別々のものを変えても両方残る）
   return m;
 }
 
@@ -61,6 +62,7 @@ function mergeSettings(L, R) {
     sets: JSON.parse(pick.sets || '[]'),
     plans: JSON.parse(pick.plans || '[]'),
     live: JSON.parse(pick.live || '[]'),
+    blocklists: Object.keys(pick).filter(k => k.startsWith('bl:')).map(k => JSON.parse(pick[k])),
     stamps,
     updatedAt: Math.max(L.updatedAt || 0, R.updatedAt || 0)
   };

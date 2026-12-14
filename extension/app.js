@@ -73,7 +73,7 @@ const LV_IC = ['door', 'door-off', 'wall'];
 const ST_IC = { 0: 'lock', 1: 'check', 2: 'hourglass' };
 
 let st = null, skew = 0, tab = 0, devSel = 'all', lvSel = 1, openShelf = null;
-let min = 50, str = 1, setSel = 0, liveSel = false;
+let min = 50, liveSel = false;
 
 const host = u => { try { return new URL(/^https?:/.test(u) ? u : 'https://' + u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
 function fav(entry, big) {
@@ -87,8 +87,10 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 function shake(el) { el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
 
 async function refresh(msg = { type: 'status' }) {
-  const r = await send(msg);
+  let r = await send(msg);
   if (!r || r.error) return;
+  // セッション中に棚を強めたら、動いているセッションにも足す
+  if (r.locked && (msg.type === 'addSite' || msg.type === 'setLevel')) r = (await send({ type: 'tighten' })) || r;
   st = r;
   skew = st.now - Date.now();
   render();
@@ -111,32 +113,32 @@ async function pullPeers() {
 }
 function devState(d) {
   const now = Date.now() + skew;
-  if (d === st.device) return { locked: st.locked, until: st.lockUntil, start: st.lockStart, str: st.strength, awake: true, me: true };
+  if (d === st.device) return { locked: st.locked, until: st.lockUntil, start: st.lockStart, col: (st.main && st.main.color) || '#e0a83e', awake: true, me: true };
   const p = peers[d];
   if (!p) return { locked: false, awake: false, unknown: true };
-  return { locked: p.until > now, until: p.until, start: p.start, str: p.str, awake: Date.now() - p.at < 70 * 60e3 };
+  return { locked: p.until > now, until: p.until, start: p.start, col: p.color || (p.str === 2 ? '#e06a5a' : '#e0a83e'), awake: Date.now() - p.at < 70 * 60e3 };
 }
-const LOCK_COL = str => str === 2 ? '#e06a5a' : '#e0a83e';
+const LOCK_COL = c => c || '#e0a83e';      // セッションの色（ブロックリストの色）
 function devRing(x) {
   const C = 2 * Math.PI * 17;
   if (!x.locked) return `<circle cx="20" cy="20" r="17" fill="none" stroke="#3a4455" stroke-width="2" stroke-dasharray="3 3"/>`;
   const now = Date.now() + skew;
   const f = Math.max(0, Math.min(1, (x.until - now) / Math.max(60e3, x.until - (x.start || now))));
   return `<circle cx="20" cy="20" r="17" fill="none" stroke="#1d2532" stroke-width="3"/>
-    <circle cx="20" cy="20" r="17" fill="none" stroke="${LOCK_COL(x.str)}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${C * f} ${C}" transform="rotate(-90 20 20)"/>`;
+    <circle cx="20" cy="20" r="17" fill="none" stroke="${LOCK_COL(x.col)}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${C * f} ${C}" transform="rotate(-90 20 20)"/>`;
 }
 const leftFmt = ms => { const m = Math.max(0, Math.ceil(ms / 60e3)); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
 function renderTop() {
   $('#devs').innerHTML = `<span class="dvs">${DEVS.map(d => {
     const x = devState(d);
     return `<span class="dvr ${x.awake ? '' : 'zz'}"><svg viewBox="0 0 40 40" width="34" height="34">${devRing(x)}</svg>
-      <span class="dvi" style="color:${x.locked ? (x.str === 2 ? '#f0a99f' : '#f3cf7a') : 'var(--dim)'}">${ic(DEV_IC[d], 16)}</span>
-      ${x.locked ? `<span class="dvl" style="color:${LOCK_COL(x.str)}">${ic('lock', 10)}</span>` : ''}${x.me ? '<span class="dvme"></span>' : ''}</span>`;
+      <span class="dvi" style="color:${x.locked ? x.col : 'var(--dim)'}">${ic(DEV_IC[d], 16)}</span>
+      ${x.locked ? `<span class="dvl" style="color:${LOCK_COL(x.col)}">${ic('lock', 10)}</span>` : ''}${x.me ? '<span class="dvme"></span>' : ''}</span>`;
   }).join('')}</span>
   <div class="dvcard ${devOpen ? 'on' : ''}">${DEVS.map(d => {
     const x = devState(d);
     return `<div class="dvrow ${x.awake ? '' : 'zz'}">${ic(DEV_IC[d], 17)}
-      <span style="color:${x.locked ? LOCK_COL(x.str) : 'var(--mute)'}">${ic(x.locked ? 'lock' : 'door', 16)}</span>
+      <span style="color:${x.locked ? LOCK_COL(x.col) : 'var(--mute)'}">${ic(x.locked ? 'lock' : 'door', 16)}</span>
       ${x.awake ? '' : `<span style="color:var(--mute)">${ic('moon', 15)}</span>`}
       <span class="dvt">${x.locked ? leftFmt(x.until - Date.now() - skew) : ''}</span></div>`;
   }).join('')}</div>`;
@@ -147,9 +149,10 @@ function renderTop() {
 }
 $('#cloud').onclick = () => { go(3); if (st && st.sync.has) refresh({ type: 'syncNow' }); };
 
-const TABS = ['clock', 'layout-list', 'calendar', 'chart-bar', 'broadcast'];
-const TAB_ORDER = [0, 4, 1, 2, 3];           // 並び：輪・配信・棚・予定・記録
-$('#bn').innerHTML = TAB_ORDER.map(i => `<button data-i="${i}" aria-label="${['輪', '棚', '予定', '記録', '配信'][i]}">${ic(TABS[i], 24)}</button>`).join('');
+const TABS = ['player-play', 'list-details', 'calendar', 'chart-bar', 'broadcast'];
+const TAB_ORDER = [0, 1, 2, 4, 3];           // 並び：セッション・ブロックリスト・スケジュール・配信・記録
+const TAB_NAMES = ['セッション', 'ブロックリスト', 'スケジュール', '記録', '配信'];
+$('#bn').innerHTML = TAB_ORDER.map(i => `<button data-i="${i}" aria-label="${TAB_NAMES[i]}">${ic(TABS[i], 22)}<span class="bnl">${TAB_NAMES[i]}</span></button>`).join('');
 document.querySelectorAll('#bn button').forEach(b => b.onclick = () => go(+b.dataset.i));
 function go(i) {
   tab = i;
@@ -167,6 +170,7 @@ function render() {
   renderTop();
   renderRing();
   renderShelves();
+  renderLists();
   renderPlans();
   renderRecord();
   if (typeof liveGuard === 'function') liveGuard();
@@ -216,15 +220,18 @@ function fmt(ms) {
   return h ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
 }
 
+// セッション中に開けるもの（ふだん開いていて、どのセッションでも閉じていないもの）
 function openList() {
-  const idx = st.locked ? st.strength : 0;
+  const acts = st.locked ? (st.sessions || []) : [];
+  const block = new Set(acts.flatMap(x => x.block || []));
+  const allows = acts.filter(x => x.mode === 'allow').map(x => new Set(x.allow || []));
+  const ok = e => !block.has(e) && allows.every(A => A.has(e));
   const out = [];
   for (const g of GROUPS) for (const sh of st.shelves.filter(x => x.group === g.id)) {
     const L = (sh.levels && sh.levels[st.device]) || [1, 1, 0];
-    const snapSh = st.locked && st.lockSnap ? st.lockSnap.shelves.find(x => x.id === sh.id) : null;
-    const LS = snapSh ? (snapSh.levels[st.device] || L) : L;
-    if (L[idx] === 1 && LS[idx] === 1) for (const e of sh.sites) if (st.device === 'phone' || !e.startsWith('app:')) out.push(e);
+    if (L[0] === 1) for (const e of sh.sites) if ((st.device === 'phone' || !e.startsWith('app:')) && ok(e)) out.push(e);
   }
+  for (const A of allows) for (const e of A) if ((st.device === 'phone' || !e.startsWith('app:')) && ok(e)) out.push(e);
   for (const x of st.exceptions || []) out.push(x);
   return [...new Set(out)];
 }
@@ -251,21 +258,13 @@ function renderRing() {
   $('#unit').textContent = L ? '' : '分';
   if (L) laps(0);
   $('#num').setAttribute('font-size', L ? 40 : 46);
-  $('#arc').setAttribute('stroke', L && st.strength === 2 ? '#e06a5a' : '#e0a83e');
   if (!L) {
-    $('#str').innerHTML = [1, 2].map(v => `<button data-v="${v}" class="${str === v ? 'on' : ''}" aria-label="${v === 1 ? 'ふつうの籠城' : '強い籠城'}">${ic(LV_IC[v], 22)}</button>`).join('');
-    $('#str').querySelectorAll('button').forEach(b => b.onclick = () => { str = +b.dataset.v; renderRing(); });
+    renderPick();                                  // ブロックリストとデバイスを選ぶ（lists.js）
     const lb = $('#livebtn');                      // 籠城中に配信を見てよいか（籠城中もOKにした人だけ）
     lb.className = 'livebtn' + (liveSel ? ' on' : '');
     lb.innerHTML = ic(liveSel ? 'broadcast' : 'broadcast-off', 22);
     lb.style.display = (st.live || []).some(x => x.ok) ? '' : 'none';
     lb.onclick = () => { liveSel = !liveSel; renderRing(); };
-    $('#sets').innerHTML = (st.sets || []).map((s, i) => `<button class="dot ${setSel === i ? 'on' : ''}" data-i="${i}">${esc(s.k)}</button>`).join('');
-    $('#sets').querySelectorAll('button').forEach(b => b.onclick = () => {
-      setSel = +b.dataset.i;
-      const s = st.sets[setSel];
-      setMin(s.min); str = s.str; renderRing();
-    });
     setMin(min);
     const r = st.reward;
     const rb = $('#reward');
@@ -278,6 +277,7 @@ function renderRing() {
     $('#parked').innerHTML = st.parked.length ? `<button class="win" id="restore">${ic('folder-open', 18)}<span>${st.parked.length}</span></button>` : '';
     const rs = $('#restore'); if (rs) rs.onclick = () => refresh({ type: 'restoreParked' });
   } else {
+    paintDial();
     renderAdd();
     $('#tiles').innerHTML = openList().map(e => `<button class="tile" data-u="${esc(e)}">${fav(e, 1)}<span class="t">${esc(label(e))}</span></button>`).join('');
     $('#tiles').querySelectorAll('.tile').forEach(t => t.onclick = () => t.dataset.u.startsWith('app:') ? send({ type: 'launch', pkg: t.dataset.u.slice(4) }) : openUrl('https://' + t.dataset.u));
@@ -301,9 +301,8 @@ function renderAdd() {
       renderAdd(); return;
     }
     addArm = null; clearTimeout(addTimer);
-    const left = Math.ceil((st.lockUntil - (Date.now() + skew)) / 60e3);
-    // 強さと配信はそのまま（ここで弱めることはできない）。ほかの2台にも広がる
-    const r = await send({ type: 'start', minutes: left + m, strength: st.strength, live: !!st.liveOk });
+    // 一番遅く終わるセッションを延ばす。決まりはそのまま（ここで緩めることはできない）。同じセッションの端末みんなに広がる
+    const r = await send({ type: 'extend', id: st.main && st.main.id, minutes: m });
     if (r && !r.error) { st = r; skew = st.now - Date.now(); render(); }
   });
 }
@@ -400,12 +399,13 @@ function goReset() {
   cancelAnimationFrame(goRaf);
   goFill.style.transition = 'width .2s'; goFill.style.width = '0';
   goBtn.classList.remove('full'); goDone = false; setMin(min);
+  if (typeof paintDial === 'function' && st) paintDial();
 }
 function goStep() {
   const f = Math.min(1, (performance.now() - goT0) / HOLD_MS);
   goFill.style.width = f * 100 + '%';
   if (f >= 1) {
-    goDone = true; goBtn.classList.add('full');
+    goDone = true; goBtn.classList.add('full'); $('#golab').style.color = '#0d1117';
     if (navigator.vibrate) navigator.vibrate(30);
     startLock().finally(() => setTimeout(goReset, 600));
     return;
@@ -422,7 +422,8 @@ goBtn.addEventListener('pointerdown', e => {
 goBtn.addEventListener('contextmenu', e => e.preventDefault());   // スマホの長押しメニューを出さない
 
 async function startLock() {
-  const r = await send({ type: 'start', minutes: min, strength: str, live: liveSel });
+  if (!selLists.length || !selDevs || !selDevs.length) { shake($('#lpick')); shake($('#dpick')); return; }
+  const r = await send({ type: 'start', minutes: min, lists: selLists, devs: selDevs, live: liveSel });
   if (r && r.err) { go(0); shake($('#setup') || svg); }
   if (r && !r.error) { st = r; skew = st.now - Date.now(); render(); }
 }
@@ -451,10 +452,23 @@ function effLock(shelves, dev, idx) {               // 籠城の強さ idx（1=�
   return m;
 }
 function shelvesLooser(a, b) {
-  for (const dev of DEVS) for (const idx of [1, 2]) {
-    const A = effLock(a, dev, idx), B = effLock(b, dev, idx), base = idx === 2 ? 0 : 1;   // 棚にないもの：ふつうなら開く・強いなら閉じる
+  // ふだんの決まり（セッション中も効く）を緩める
+  for (const dev of DEVS) {
+    const A = effLock(a, dev, 0), B = effLock(b, dev, 0);
     for (const e of new Set([...Object.keys(A), ...Object.keys(B)]))
-      if (U_RANK[e in B ? B[e] : base] < U_RANK[e in A ? A[e] : base]) return true;
+      if (U_RANK[e in B ? B[e] : 1] < U_RANK[e in A ? A[e] : 1]) return true;
+  }
+  // 動いているセッションのブロックリストが、棚の中身の変更で緩む
+  return typeof listsLooser === 'function' && sessionsLooserWith({ ...st, shelves: b });
+}
+function sessionsLooserWith(sNew) {
+  for (const x of st.sessions || []) {
+    const ids = x.lists || [];
+    if (!ids.length) continue;
+    const r0 = sessionRules(ids, st), r1 = sessionRules(ids, sNew);
+    const B = new Set(r1.block);
+    if (r0.block.some(e => !B.has(e))) return true;
+    if (r0.mode === 'allow') { const A = new Set(r0.allow); if (r1.allow.some(e => !A.has(e))) return true; }
   }
   return false;
 }
@@ -505,8 +519,7 @@ const differs = sh => DEVS.some(d => JSON.stringify(levelsFor(sh, d)) !== JSON.s
 function renderShelves() {
   $('#devsel').innerHTML = ['all', ...DEVS].map(d => `<button data-d="${d}" class="${devSel === d ? 'on' : ''}" aria-label="${d}">${ic(d === 'all' ? 'devices' : DEV_IC[d], 20)}</button>`).join('');
   $('#devsel').querySelectorAll('button').forEach(b => b.onclick = () => { devSel = b.dataset.d; renderShelves(); });
-  $('#lvsel').innerHTML = [0, 1, 2].map(v => `<button data-v="${v}" class="${lvSel === v ? 'on' : ''}" aria-label="${['ふだん', 'ふつうの籠城', '強い籠城'][v]}">${ic(LV_IC[v], 22)}</button>`).join('');
-  $('#lvsel').querySelectorAll('button').forEach(b => b.onclick = () => { lvSel = +b.dataset.v; renderShelves(); });
+  lvSel = 0;                                     // 棚で決めるのは「ふだん」だけ（セッションはブロックリストで決める）
 
   const box = $('#shelves');
   box.innerHTML = '';
@@ -524,7 +537,7 @@ function renderShelves() {
         <div class="edit">${items.map(e => `<div class="site">${fav(e)}<span class="t">${esc(label(e))}</span><button class="x" data-e="${esc(e)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('')}
         <form class="add"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button>${showApps ? `<button type="button" class="pick" aria-label="スマホのアプリ">${ic('device-mobile', 18)}</button>` : ''}</form><div class="picker"></div></div>`;
       const dots = row.querySelector('.dots');
-      [0, 1, 2].forEach(i => {
+      [0].forEach(i => {
         const v = cell(sh, i);
         const b = document.createElement('button');
         b.className = 'd' + (v === 1 ? ' o' : v === 2 ? ' w' : v === 'mix' ? ' mix' : '') + (i === lvSel ? ' cur' : '');
@@ -593,72 +606,7 @@ async function showPicker(box, id) {
   draw();
 }
 
-// ---- 予定 ----
-// 決まり（rules.js）：1つの予定は12時間まで・日をまたがない・1日に合わせて16時間まで
-const WD = '月火水木金土日'.split('');
-const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-function savePlans(plans, card) {
-  if (planProblem(plans)) { shake(card || $('#plans')); renderPlans(true); return; }   // 決まりを破るなら変えない
-  if (st.locked) st.pendingPlans = plans; else st.plans = plans;
-  renderPlans(true);
-  refresh({ type: 'setPlans', plans });
-}
-function renderWeek() {
-  const dv = Math.max(0, DEVS.indexOf(st.device));
-  const plans = validPlans(st.plans || []);
-  $('#week').innerHTML = WD.map((w, d) => {
-    const segs = plans.filter(p => p.days[d] && p.dv[dv]).map(p => {
-      const a = planMin(p.from), b = planMin(p.to);
-      return `<i style="left:${a / 1440 * 100}%;width:${(b - a) / 1440 * 100}%;background:${p.str === 2 ? '#e06a5a' : '#e0a83e'}"></i>`;
-    }).join('');
-    return `<span>${w}</span><div class="wbar">${segs}</div>`;
-  }).join('');
-}
-function renderPlans(force) {
-  renderWeek();
-  // 籠城中に変えた予定は、終わってから効く（砂時計で示す）
-  $('#pending').style.display = st.pendingPlans ? '' : 'none';
-  $('#pending').innerHTML = st.pendingPlans ? `<span style="display:inline-flex;gap:6px;align-items:center">${ic('hourglass', 16)}${ic('lock', 16)}</span>` : '';
-  const box = $('#plans');
-  const act = document.activeElement;
-  if (!force && act && act.classList && act.classList.contains('tm') && box.contains(act)) return;   // 時刻を打っている最中だけ書き換えない
-  const plans = JSON.parse(JSON.stringify(st.pendingPlans || st.plans || []));
-  box.innerHTML = '';
-  plans.forEach((p, n) => {
-    const c = document.createElement('div');
-    c.className = 'card';
-    c.innerHTML = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
-        <button class="ib on" data-a="str" aria-label="強さ" style="color:${p.str === 2 ? '#e06a5a' : '#e0a83e'}">${ic(LV_IC[p.str], 24)}</button>
-        <input type="time" class="tm" data-a="from" value="${esc(p.from)}"><span style="color:var(--mute)">–</span><input type="time" class="tm" data-a="to" value="${esc(p.to)}">
-        <span style="flex:1"></span><button class="ib ${p.live ? 'on' : ''}" data-a="live" aria-label="配信" style="${p.live ? 'color:#ff8b8e' : ''}">${ic(p.live ? 'broadcast' : 'broadcast-off', 20)}</button><button class="ib" data-a="del" aria-label="消す">${ic('trash', 18)}</button></div>
-      <div style="display:flex;justify-content:space-between">${WD.map((w, i) => `<button class="wd ${p.days[i] ? 'on' : ''}" data-d="${i}">${w}</button>`).join('')}</div>
-      <div style="display:flex;gap:12px;margin-top:10px">${DEVS.map((d, i) => `<button class="ib ${p.dv[i] ? 'on' : ''}" data-v="${i}" aria-label="${d}">${ic(DEV_IC[d], 20)}</button>`).join('')}</div>`;
-    c.querySelector('[data-a=str]').onclick = () => { p.str = p.str === 2 ? 1 : 2; savePlans(plans, c); };
-    c.querySelector('[data-a=del]').onclick = () => { plans.splice(n, 1); savePlans(plans, c); };
-    c.querySelector('[data-a=live]').onclick = () => { p.live = !p.live; savePlans(plans, c); };
-    c.querySelectorAll('.tm').forEach(t => t.onchange = () => {
-      const v = planMin(t.value);
-      if (isNaN(v)) return;
-      p[t.dataset.a] = t.value;
-      // 始まりと終わりが逆になったら、もう片方を1時間ずらして直す
-      if (planMin(p.to) <= planMin(p.from)) {
-        if (t.dataset.a === 'from') p.to = hm(Math.min(1439, v + 60));
-        else p.from = hm(Math.max(0, v - 60));
-      }
-      t.blur();
-      savePlans(plans, c);
-    });
-    c.querySelectorAll('.wd').forEach(b => b.onclick = () => { p.days[+b.dataset.d] = p.days[+b.dataset.d] ? 0 : 1; savePlans(plans, c); });
-    c.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { p.dv[+b.dataset.v] = p.dv[+b.dataset.v] ? 0 : 1; savePlans(plans, c); });
-    box.append(c);
-  });
-}
-$('#addplan').innerHTML = ic('plus', 22);
-$('#addplan').onclick = () => {
-  const plans = JSON.parse(JSON.stringify(st.pendingPlans || st.plans || []));
-  plans.push({ str: 1, from: '09:00', to: '12:00', days: [1, 1, 1, 1, 1, 0, 0], dv: [1, 1, 1] });
-  savePlans(plans, $('#addplan'));
-};
+// ---- スケジュールは lists.js ----
 
 // ---- 記録 ----
 function renderRecord() {

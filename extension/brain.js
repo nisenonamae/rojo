@@ -84,39 +84,41 @@ async function pullPhoneApps(need) {
   } catch (e) {}
 }
 
-// ---- 三台同時：籠城を3台に広げる（終わる時刻は延ばすだけ）----
+// ---- セッションを端末どうしで受け渡す（rojo/lock.json：{ v: 2, sessions: [...], cancelled: [...] }）----
+// 同じセッション（同じ id）は、終わりは遅いほう・決まりは閉じるほうに合わせる（mergeSession。緩む方向には動かない）
 async function writeShared(mutate) {
   for (let i = 0; i < 3; i++) {
     const { data, sha } = await readFile(LOCK_PATH);
-    const next = mutate(data || { until: 0, strength: 1, key: '', cancelUntil: 0, cancelled: [] });
+    const cur = data && data.v === 2 ? data : { v: 2, sessions: [], cancelled: (data && data.cancelled) || [] };
+    const next = mutate(cur);
     if (!next) return;
-    const code = await writeFile(LOCK_PATH, next, sha, '籠城：三台同時');
+    const code = await writeFile(LOCK_PATH, next, sha, '籠城：セッション');
     if (code >= 200 && code < 300) { signal('lock'); return; }
     if (code !== 409 && code !== 422) return;
   }
 }
-async function pushShared(e, dev, now) {
+async function pushSession(sess, now) {
   await writeShared(r => {
-    const active = r.until > now;
-    const live = e.live === true;
-    if (active && r.until >= e.until && r.strength >= e.strength && (live || r.live !== true)) return null;
-    const longer = !active || e.until >= r.until;
-    return {
-      until: active ? Math.max(r.until, e.until) : e.until,
-      strength: active ? Math.max(r.strength, e.strength) : e.strength,
-      key: longer ? e.key : r.key,
-      cancelUntil: longer ? e.cancelUntil : r.cancelUntil,
-      live: active ? (r.live === true && live) : live,          // 配信は、どこか1台でも「だめ」ならだめ
-      cancelled: (r.cancelled || []).slice(-20),
-      by: dev
-    };
+    const list = (r.sessions || []).filter(x => x.until > now - 10 * 60e3);   // 終わって10分たったものは片づける
+    const i = list.findIndex(x => x.id === sess.id);
+    if (i >= 0) {
+      const m = mergeSession(list[i], sess);
+      if (sameSession(m, list[i])) return null;
+      list[i] = m;
+    } else list.push(sess);
+    return { v: 2, sessions: list, cancelled: (r.cancelled || []).slice(-20) };
   });
 }
 async function pullShared() {
   const { data: r } = await readFile(LOCK_PATH);
-  if (!r) return;
+  if (!r || r.v !== 2) return;
   if ((r.cancelled || []).length) await core({ type: 'b:cancelled', keys: r.cancelled });
-  if (r.until) await core({ type: 'b:startShared', until: r.until, strength: r.strength, key: r.key, cancelUntil: r.cancelUntil, live: r.live === true });
+  const st = await core({ type: 'b:get' });
+  for (const x of r.sessions || []) {
+    if (!(x.devs || []).includes(st.device) || x.until <= st.now) continue;
+    if (x.key && (r.cancelled || []).includes(x.key)) continue;
+    await core({ type: 'b:session', session: x });
+  }
 }
 
 // ---- 3台の様子：この端末の籠城の状態を、ほかの端末に知らせる ----
@@ -127,8 +129,8 @@ async function report(force) {
   const st = await core({ type: 'b:get' });
   if (!st || !st.device) return;
   const L = st.lock || {};
-  const o = { dev: st.device, locked: !!st.locked, until: st.locked ? L.until : 0, start: st.locked ? L.start : 0, str: L.strength || 1, live: !!L.live, at: Date.now() };
-  const key = [o.locked, o.until, o.str].join('|');
+  const o = { dev: st.device, locked: !!st.locked, until: st.locked ? L.until : 0, start: st.locked ? L.start : 0, color: L.color || '', live: !!L.live, at: Date.now() };
+  const key = [o.locked, o.until, o.color].join('|');
   if (!force && key === lastSt && Date.now() - lastStAt < 30 * 60e3) return;
   lastSt = key; lastStAt = Date.now();
   fetch(STATUS, { method: 'POST', body: JSON.stringify(o) }).catch(() => { lastSt = ''; });
@@ -137,7 +139,7 @@ async function report(force) {
 // ---- 本体からの知らせ ----
 let pushTimer = null;
 async function onEvent(ev) {
-  if (ev.type === 'tick' || ev.type === 'lockStarted' || ev.type === 'lockCancelled') setTimeout(() => report(), 1500);
+  if (ev.type === 'tick' || ev.type === 'sessionStarted' || ev.type === 'lockCancelled') setTimeout(() => report(), 1500);
   const st = await core({ type: 'b:get' });
   if (!st || !st.hasToken) return;
   switch (ev.type) {
@@ -151,16 +153,16 @@ async function onEvent(ev) {
     case 'apps':
       pullPhoneApps(st.phoneAppsCount === 0 || Date.now() - st.appsPull > 60e3);
       break;
-    case 'lockStarted':
-      try { await pushShared(ev.lock, st.device, st.now); } catch (e) {}
+    case 'sessionStarted':
+      try { await pushSession(ev.session, st.now); } catch (e) {}
       break;
     case 'lockCancelled':
       try {
-        await writeShared(r => {
-          const next = { ...r, cancelled: [...new Set([...(r.cancelled || []), ev.key])].slice(-20) };
-          if (r.key === ev.key) next.until = Math.min(r.until, ev.now);
-          return next;
-        });
+        await writeShared(r => ({
+          v: 2,
+          sessions: (r.sessions || []).filter(x => x.key !== ev.key),
+          cancelled: [...new Set([...(r.cancelled || []), ev.key])].slice(-20)
+        }));
       } catch (e) {}
       break;
     case 'tick':                    // ふだんは3分ごと。失敗していたら毎分

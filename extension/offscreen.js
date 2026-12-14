@@ -15,7 +15,7 @@ function load(remote) {
     const base = REMOTE.replace(/[^/]+$/, '');
     // 古い控えを使わないよう、頭脳のファイルを取り直してから読む
     Promise.race([
-      Promise.all(['brain.html', 'brain.js', 'merge.js'].map(f => fetch(base + f, { cache: 'reload' }).catch(() => {}))),
+      Promise.all(['brain.html', 'brain.js', 'merge.js', 'rules.js'].map(f => fetch(base + f, { cache: 'reload' }).catch(() => {}))),
       new Promise(r => setTimeout(r, 2000))
     ]).then(() => { fr.src = REMOTE + '?t=' + Date.now(); });
     timer = setTimeout(() => { if (!ready) load(false); }, 8000);   // 読めなければ控えへ

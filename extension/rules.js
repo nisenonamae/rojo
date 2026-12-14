@@ -48,4 +48,62 @@ function validPlans(plans) {
   return ok;
 }
 
-if (typeof module !== 'undefined') module.exports = { PLAN_MAX_MIN, DAY_MAX_MIN, LOCK_MAX_MIN, planMin, dayLoad, planProblem, validPlans };
+// ---- ブロックリストとセッション（画面・本体・スマホで同じ考え方）----
+// ブロックリスト：{ id, name, icon, color, mode: 'block'（これを閉じる）| 'allow'（これだけ開ける）, shelves: [棚id], items: [サイト・app:アプリ], pin, deleted }
+// セッション：{ id, key, devs: [端末], start, until, mode, block: [], allow: [], lists: [id], color, live, liveIds: [], ex: [], cancelUntil }
+//   block＝閉じるもの / mode が allow なら allow に入っているものだけ開く
+const liveLists = set => (set.blocklists || []).filter(l => l && !l.deleted);
+function listEntries(l, set) {
+  const out = new Set(l.items || []);
+  for (const id of l.shelves || []) {
+    const sh = (set.shelves || []).find(x => x.id === id);
+    if (sh) for (const e of sh.sites || []) out.add(e);
+  }
+  return [...out];
+}
+// 選んだブロックリストから、セッションの決まりを作る（いくつ選んでも、閉じるほうに合わせる）
+function sessionRules(ids, set) {
+  const lists = liveLists(set).filter(l => ids.includes(l.id));
+  const block = new Set(), allows = [];
+  for (const l of lists) {
+    const es = listEntries(l, set);
+    if (l.mode === 'allow') allows.push(new Set(es)); else es.forEach(e => block.add(e));
+  }
+  let allow = [];
+  if (allows.length) allow = [...allows[0]].filter(e => allows.every(a => a.has(e)) && !block.has(e));
+  return { mode: allows.length ? 'allow' : 'block', block: [...block], allow, lists: lists.map(l => l.id), color: (lists[0] && lists[0].color) || '#e0a83e' };
+}
+// 同じセッションを2つ合わせる：終わりは遅いほう、決まりは閉じるほう（緩む方向には決して動かない）
+function mergeSession(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const block = [...new Set([...(a.block || []), ...(b.block || [])])];
+  let mode = a.mode === 'allow' || b.mode === 'allow' ? 'allow' : 'block';
+  let allow = [];
+  if (a.mode === 'allow' && b.mode === 'allow') { const B = new Set(b.allow || []); allow = (a.allow || []).filter(e => B.has(e)); }
+  else if (a.mode === 'allow') allow = (a.allow || []).slice();
+  else if (b.mode === 'allow') allow = (b.allow || []).slice();
+  const bs = new Set(block);
+  allow = allow.filter(e => !bs.has(e));
+  const inter = (x, y) => { const Y = new Set(y || []); return (x || []).filter(e => Y.has(e)); };
+  return {
+    id: a.id, key: a.key || b.key || '',
+    devs: [...new Set([...(a.devs || []), ...(b.devs || [])])],
+    start: Math.min(a.start || Infinity, b.start || Infinity) === Infinity ? 0 : Math.min(a.start || Infinity, b.start || Infinity),
+    until: Math.max(a.until || 0, b.until || 0),
+    mode, block, allow,
+    lists: [...new Set([...(a.lists || []), ...(b.lists || [])])],
+    color: a.color || b.color,
+    live: !!a.live && !!b.live,
+    liveIds: inter(a.liveIds, b.liveIds),
+    ex: inter(a.ex, b.ex),
+    cancelUntil: Math.min(a.cancelUntil || 0, b.cancelUntil || 0)
+  };
+}
+const sameSession = (a, b) => JSON.stringify(normSession(a)) === JSON.stringify(normSession(b));
+function normSession(x) {
+  const so = v => (v || []).slice().sort();
+  return { u: x.until, m: x.mode, b: so(x.block), a: so(x.allow), l: !!x.live, li: so(x.liveIds), e: so(x.ex), d: so(x.devs) };
+}
+
+if (typeof module !== 'undefined') module.exports = { PLAN_MAX_MIN, DAY_MAX_MIN, LOCK_MAX_MIN, planMin, dayLoad, planProblem, validPlans, listEntries, sessionRules, mergeSession, sameSession };
