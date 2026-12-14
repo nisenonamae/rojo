@@ -276,11 +276,34 @@ function renderRing() {
     $('#parked').innerHTML = st.parked.length ? `<button class="win" id="restore">${ic('folder-open', 18)}<span>${st.parked.length}</span></button>` : '';
     const rs = $('#restore'); if (rs) rs.onclick = () => refresh({ type: 'restoreParked' });
   } else {
+    renderAdd();
     $('#tiles').innerHTML = openList().map(e => `<button class="tile" data-u="${esc(e)}">${fav(e, 1)}<span class="t">${esc(label(e))}</span></button>`).join('');
     $('#tiles').querySelectorAll('.tile').forEach(t => t.onclick = () => t.dataset.u.startsWith('app:') ? send({ type: 'launch', pkg: t.dataset.u.slice(4) }) : openUrl('https://' + t.dataset.u));
     renderWins();
   }
   tick();
+}
+
+// 籠城中に時間を足す（押し間違いで延びないよう、もう一度押して決める）
+const ADD_MIN = [15, 30, 60];
+let addArm = null, addTimer = null;
+function renderAdd() {
+  const box = $('#addt');
+  if (!st.locked) { box.innerHTML = ''; return; }
+  box.innerHTML = ADD_MIN.map(m => `<button class="addb ${addArm === m ? 'arm' : ''}" data-m="${m}" aria-label="${m}分足す">${ic(addArm === m ? 'check' : 'plus', 15)}<span>${m}</span></button>`).join('');
+  box.querySelectorAll('.addb').forEach(b => b.onclick = async () => {
+    const m = +b.dataset.m;
+    if (addArm !== m) {
+      addArm = m; clearTimeout(addTimer);
+      addTimer = setTimeout(() => { addArm = null; renderAdd(); }, 3000);
+      renderAdd(); return;
+    }
+    addArm = null; clearTimeout(addTimer);
+    const left = Math.ceil((st.lockUntil - (Date.now() + skew)) / 60e3);
+    // 強さと配信はそのまま（ここで弱めることはできない）。ほかの2台にも広がる
+    const r = await send({ type: 'start', minutes: left + m, strength: st.strength, live: !!st.liveOk });
+    if (r && !r.error) { st = r; skew = st.now - Date.now(); render(); }
+  });
 }
 
 function renderCancel() {

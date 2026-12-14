@@ -133,6 +133,8 @@
   .cdown { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%) rotate(-90deg); width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--gold); color: #1a1204; display: none; align-items: center; justify-content: center; cursor: pointer; }
   .cdown.show { display: flex; }
   @media (min-aspect-ratio: 4/3) { .wt { flex-direction: row; } .wp { flex: 1; aspect-ratio: auto; height: 100%; } .wc { flex: 0 0 340px; } }
+  .addb { display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 14px; border-radius: 999px; border: 1.5px solid var(--line); background: var(--wall); color: var(--dim); font: inherit; font-size: 15px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .addb.arm { border-color: var(--gold); color: var(--gold2); background: #2a2210; }
   .livebtn { width: 46px; height: 38px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--wall); border: 1.5px solid transparent; color: var(--mute); cursor: pointer; }
   .livebtn.on { border-color: #e5484d; color: #ff8b8e; }
   .shake { animation: sh .3s; }
@@ -173,6 +175,7 @@
         <div class="wins" id="parked"></div>
       </div>
       <div id="inlock" style="display:none">
+        <div class="center" id="addt" style="margin:0 0 14px;gap:8px"></div>
         <button class="rw" id="cancel" style="display:none;margin:0 0 14px;border-color:#e06a5a;color:#f0a99f"></button>
         <form class="pill" id="q"><span id="qi"></span><input id="qv" autocomplete="off" spellcheck="false"></form>
         <div class="tiles" id="tiles"></div>
