@@ -200,6 +200,13 @@ async function applyRules(s) {
   return c;
 }
 
+// Mac：籠城の終わる時刻を、Mac の見張り役に知らせる（籠城中は新しいファイルを取ってこない）
+// Chromebook には見張り役がないので、何もしないで終わる
+function reportLock(s) {
+  if (!s.lockUntil || DEV !== 'mac') return;
+  try { chrome.runtime.sendNativeMessage('com.nisenonamae.rojo', { lockUntil: s.lockUntil }).catch(() => {}); } catch (e) {}
+}
+
 function scheduleEnd(s) {
   if (s.lockUntil) chrome.alarms.create('end', { when: s.lockUntil - (s.clockOffset || 0) + 1000 });
 }
@@ -220,7 +227,7 @@ async function evaluate() {
   }
   await settleReward(s);
   s = await getState();
-  if (isLocked(s)) scheduleEnd(s);
+  if (isLocked(s)) { scheduleEnd(s); reportLock(s); }
   await applyRules(s);
   return s;
 }
@@ -404,6 +411,7 @@ async function startLock(minutes, strength) {
   s = await getState();
   await applyRules(s);
   scheduleEnd(s);
+  reportLock(s);
   if (!(await findLauncher()) || !was) await openPopup(LAUNCHER);
   for (const w of wins) { try { await chrome.windows.remove(w.id); } catch (e) {} }
 }
