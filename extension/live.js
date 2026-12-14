@@ -155,11 +155,10 @@ async function openWatch(x) {
   document.body.classList.add('watching');
   const box = $('#s4');
   const yc = x.p === 'youtube' ? chatUrl(x) : '';
-  // 見る画面は「配信」と「チャット」だけ。戻るボタンは映像の左上に小さく
+  // 見る画面は「配信」と「チャット」だけ。閉じるボタンはチャットの右上に小さく（映像には何も重ねない）
   box.innerHTML = `<div class="wt" id="wt">
-    <div class="wp"><iframe src="${esc(playerUrl(x))}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>
-      <button class="wback" id="wback" aria-label="戻る">${ic('arrow-left', 20)}</button></div>
-    <div class="wc">${x.p === 'twitch' ? `<div class="chat" id="chat"></div><button class="cdown" id="cdown" aria-label="新しいコメントへ">${ic('arrow-left', 18)}</button>` : yc ? `<iframe src="${esc(yc)}"></iframe>` : ''}</div>
+    <div class="wp"><iframe src="${esc(playerUrl(x))}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
+    <div class="wc"><button class="wback" id="wback" aria-label="戻る">${ic('x', 18)}</button>${x.p === 'twitch' ? `<div class="chat" id="chat"></div><button class="cdown" id="cdown" aria-label="新しいコメントへ">${ic('arrow-left', 18)}</button>` : yc ? `<iframe src="${esc(yc)}"></iframe>` : ''}</div>
   </div>`;
   window.scrollTo(0, 0);
   $('#wback').onclick = closeWatch;

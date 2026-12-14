@@ -111,7 +111,7 @@
   .wt { display: flex; flex-direction: column; height: 100vh; background: #000; }
   .wp { position: relative; width: 100%; aspect-ratio: 16/9; flex-shrink: 0; background: #000; }
   .wp iframe, .wc iframe { width: 100%; height: 100%; border: 0; display: block; }
-  .wback { position: absolute; left: 8px; top: 8px; width: 34px; height: 34px; border-radius: 50%; border: 0; background: rgba(0,0,0,.45); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; opacity: .55; transition: opacity .2s; }
+  .wback { position: absolute; right: 10px; top: 8px; z-index: 2; width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--wall2); color: var(--text); display: flex; align-items: center; justify-content: center; cursor: pointer; opacity: .55; transition: opacity .2s; }
   .wback:hover, .wback:focus { opacity: 1; }
   .wc { position: relative; flex: 1; min-height: 0; background: var(--bg); }
   .chat { position: absolute; inset: 0; overflow-y: auto; padding: 8px 12px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; scrollbar-width: thin; }
