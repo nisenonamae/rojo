@@ -25,7 +25,8 @@ object Defaults {
             shelf("ai", "AI", "look", listOf("chatgpt.com", "claude.ai", "gemini.google.com"), listOf(1, 1, 0)),
             shelf("work", "作業", "work", listOf("github.com", "notion.so", "drive.google.com"), listOf(1, 1, 0)),
             shelf("contact", "連絡", "work", listOf("mail.google.com", "line.me"), listOf(1, 1, 0)),
-            shelf("video", "動画", "fun", listOf("youtube.com", "twitch.tv", "nicovideo.jp"), listOf(1, 0, 0)),
+            shelf("video", "動画", "fun", listOf("youtube.com", "nicovideo.jp"), listOf(1, 0, 0)),
+            shelf("live", "配信", "fun", listOf("twitch.tv", "live.nicovideo.jp", "kick.com"), listOf(1, 0, 0)),
             shelf("sns", "SNS", "fun", listOf("x.com", "twitter.com", "instagram.com"), listOf(1, 0, 0)),
             shelf("game", "ゲーム", "fun", listOf(), listOf(1, 0, 0)),
             shelf("shop", "買い物", "fun", listOf("amazon.co.jp", "rakuten.co.jp"), listOf(1, 0, 0)),
@@ -46,7 +47,8 @@ object Defaults {
 
     /** よく使うアプリを、はじめから棚に入れておく */
     val APP_SEEDS = mapOf(
-        "video" to listOf("com.google.android.youtube", "tv.twitch.android.app", "jp.nicovideo.android"),
+        "video" to listOf("com.google.android.youtube", "jp.nicovideo.android"),
+        "live" to listOf("tv.twitch.android.app"),
         "sns" to listOf("com.twitter.android", "com.instagram.android", "com.facebook.katana"),
         "short" to listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
         "contact" to listOf("jp.naver.line.android", "com.google.android.gm"),
