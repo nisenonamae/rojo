@@ -105,7 +105,7 @@ function renderEditor() {
     <div class="lsec">${ic('adjustments', 13)}</div>
     <div class="seg">${[['block', 'ban', 'これを閉じる'], ['allow', 'door-enter', 'これだけ開ける']].map(([m, i, t]) => `<button class="${l.mode === m ? 'on' : ''}" data-m="${m}" style="gap:6px;font-size:13px">${ic(i, 16)}${t}</button>`).join('')}</div>
     <div class="lsec">${ic('layout-list', 13)}</div>
-    <div class="lwrap">${st.shelves.map(sh => `<button class="lc ${shelfIn(sh.id) ? 'on' : ''}" data-sh="${esc(sh.id)}" style="${shelfIn(sh.id) ? `border-color:${l.color};background:${tint(l.color)}` : ''}">${esc(sh.name)}</button>`).join('')}</div>
+    <div class="lwrap">${st.shelves.filter(sh => sh.group !== '__deleted').map(sh => `<button class="lc ${shelfIn(sh.id) ? 'on' : ''}" data-sh="${esc(sh.id)}" style="${shelfIn(sh.id) ? `border-color:${l.color};background:${tint(l.color)}` : ''}">${esc(sh.name)}</button>`).join('')}</div>
     <div class="lsec">${ic('world', 13)}</div>
     <div>${(l.items || []).map(e => `<div class="site">${fav(e)}<span class="t">${esc(label(e))}</span><button class="x" data-x="${esc(e)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('')}
       <form class="add" id="eadd"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button>${showApps ? `<button type="button" class="pick" id="eapp" aria-label="スマホのアプリ">${ic('device-mobile', 18)}</button>` : ''}</form><div class="picker" id="epicker"></div></div>

@@ -142,8 +142,9 @@ function compute(s) {
   const st = {};
   // ふだんの決まり（籠城中も効く。10秒待ちはセッション中は閉じる）
   for (const sh of s.shelves) {
+    if (sh.group === '__deleted') continue;        // 消した棚
     const L = (sh.levels && sh.levels[DEV]) || [1, 1, 0];
-    for (const e of sh.sites) {
+    for (const e of sh.sites || []) {
       if (e.startsWith('app:')) continue;          // スマホのアプリはスマホだけが見る
       let v = L[0] ?? 1;
       if (locked && v === 2) v = 0;
@@ -897,6 +898,17 @@ async function handle(m, sender, later) {
           await addSession({ ...x, ...r, lists, color: x.color });
         }
         await enforceTabs();
+        break;
+      }
+      case 'setShelves': {               // 棚そのものを直す（名前・まとまり・並び・足す・消す。消したものは印を残す）
+        const GR = ['study', 'look', 'work', 'fun', 'ban', '__deleted'];
+        const lv = a => Array.isArray(a) ? [0, 1, 2].map(i => [0, 1, 2].includes(a[i]) ? a[i] : (i === 2 ? 0 : 1)) : [1, 1, 0];
+        const list = (Array.isArray(m.shelves) ? m.shelves : []).slice(0, 200).filter(x => x && x.id).map(x => ({
+          id: String(x.id).slice(0, 40), name: String(x.name || '').slice(0, 30), group: GR.includes(x.group) ? x.group : 'fun',
+          sites: (Array.isArray(x.sites) ? x.sites : []).map(String).slice(0, 2000),
+          levels: Object.fromEntries(DEVS.map(d => [d, lv(x.levels && x.levels[d])]))
+        }));
+        if (list.length) await changed({ shelves: list });
         break;
       }
       case 'setLists': {                 // ブロックリストを保存する（消したものは deleted の印を残して、ほかの端末にも消えたと伝える）

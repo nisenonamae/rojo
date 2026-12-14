@@ -76,6 +76,23 @@ object Api {
                     Sessions.add(ctx, y, fromShared = false)
                 }
             }
+            "setShelves" -> {                    // 棚そのものを直す（名前・まとまり・並び・足す・消す）
+                val gr = setOf("study", "look", "work", "fun", "ban", "__deleted")
+                val src = m.optJSONArray("shelves") ?: JSONArray(); val out = JSONArray()
+                for (i in 0 until minOf(src.length(), 200)) {
+                    val x = src.optJSONObject(i) ?: continue
+                    val id = x.optString("id").take(40); if (id.isEmpty()) continue
+                    val lv = JSONObject()
+                    for (d in DEVS) {
+                        val a = x.optJSONObject("levels")?.optJSONArray(d)
+                        lv.put(d, JSONArray((0 until 3).map { k -> val v = a?.optInt(k, -1) ?: -1; if (v in 0..2) v else if (k == 2) 0 else 1 }))
+                    }
+                    out.put(JSONObject().put("id", id).put("name", x.optString("name").take(30))
+                        .put("group", x.optString("group").let { if (it in gr) it else "fun" })
+                        .put("sites", JSONArray(Policy.strList(x.optJSONArray("sites")).take(2000))).put("levels", lv))
+                }
+                if (out.length() > 0) { val o = s.settings; o.put("shelves", out); changed(ctx, s, o) }
+            }
             "setLists" -> {                      // ブロックリストを保存する（消したものは deleted の印を残す）
                 val src = m.optJSONArray("lists") ?: JSONArray(); val out = JSONArray()
                 for (i in 0 until minOf(src.length(), 300)) {

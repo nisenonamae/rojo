@@ -90,7 +90,7 @@ async function refresh(msg = { type: 'status' }) {
   let r = await send(msg);
   if (!r || r.error) return;
   // セッション中に棚を強めたら、動いているセッションにも足す
-  if (r.locked && (msg.type === 'addSite' || msg.type === 'setLevel')) r = (await send({ type: 'tighten' })) || r;
+  if (r.locked && (msg.type === 'addSite' || msg.type === 'setLevel' || msg.type === 'setShelves')) r = (await send({ type: 'tighten' })) || r;
   st = r;
   skew = st.now - Date.now();
   render();
@@ -516,6 +516,15 @@ function cell(sh, i) {
 }
 const differs = sh => DEVS.some(d => JSON.stringify(levelsFor(sh, d)) !== JSON.stringify(levelsFor(sh, 'mac')));
 
+let shDelArm = null;
+const clone = o => JSON.parse(JSON.stringify(o));
+// 棚を保存する（セッション中に、閉じるものが減る変更は受け付けない）
+async function saveShelves(next, el) {
+  if (st.locked && shelvesLooser(st.shelves, next)) { if (el) shake(el); lockToast(); renderShelves(); return; }
+  st.shelves = next;
+  renderShelves();
+  await refresh({ type: 'setShelves', shelves: next });
+}
 function renderShelves() {
   $('#devsel').innerHTML = ['all', ...DEVS].map(d => `<button data-d="${d}" class="${devSel === d ? 'on' : ''}" aria-label="${d}">${ic(d === 'all' ? 'devices' : DEV_IC[d], 20)}</button>`).join('');
   $('#devsel').querySelectorAll('button').forEach(b => b.onclick = () => { devSel = b.dataset.d; renderShelves(); });
@@ -534,8 +543,14 @@ function renderShelves() {
       const row = document.createElement('div');
       row.className = 'row' + (now === 0 ? ' closed' : '') + (openShelf === sh.id ? ' open' : '');
       row.innerHTML = `<div class="rh"><div class="nm">${esc(sh.name)}${differs(sh) ? '<span class="ov"></span>' : ''}</div><div class="chips">${items.slice(0, 8).map(e => fav(e)).join('')}</div><div class="dots"></div></div>
-        <div class="edit">${items.map(e => `<div class="site">${fav(e)}<span class="t">${esc(label(e))}</span><button class="x" data-e="${esc(e)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('')}
-        <form class="add"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button>${showApps ? `<button type="button" class="pick" aria-label="スマホのアプリ">${ic('device-mobile', 18)}</button>` : ''}</form><div class="picker"></div></div>`;
+        <div class="edit">
+          <input class="shname" value="${esc(sh.name)}" maxlength="30" aria-label="棚の名前">
+          <div class="lwrap" style="margin:8px 0 6px">${GROUPS.map(g => `<button class="lc ${g.id === sh.group ? 'on' : ''}" data-g="${g.id}" style="height:32px;padding:0 10px;font-size:12px;${g.id === sh.group ? `border-color:${g.color}` : ''}"><span style="color:${g.color}">${ic(g.icon, 14)}</span>${g.name}</button>`).join('')}</div>
+          ${items.map(e => `<div class="site">${fav(e)}<span class="t">${esc(label(e))}</span><button class="x" data-e="${esc(e)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('')}
+        <form class="add"><input placeholder="youtube.com" autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button>${showApps ? `<button type="button" class="pick" aria-label="スマホのアプリ">${ic('device-mobile', 18)}</button>` : ''}</form><div class="picker"></div>
+          <div style="display:flex;gap:6px;margin-top:10px">
+            <button class="ab2" data-mv="-1" aria-label="上へ">${ic('arrow-up', 16)}</button><button class="ab2" data-mv="1" aria-label="下へ">${ic('arrow-down', 16)}</button>
+            <span style="flex:1"></span><button class="ab2 ${shDelArm === sh.id ? 'arm' : ''}" data-del aria-label="棚を消す">${ic(shDelArm === sh.id ? 'check' : 'trash', 16)}</button></div></div>`;
       const dots = row.querySelector('.dots');
       [0].forEach(i => {
         const v = cell(sh, i);
@@ -556,7 +571,26 @@ function renderShelves() {
         };
         dots.append(b);
       });
-      row.querySelector('.rh').onclick = () => { openShelf = openShelf === sh.id ? null : sh.id; renderShelves(); };
+      row.querySelector('.rh').onclick = () => { openShelf = openShelf === sh.id ? null : sh.id; shDelArm = null; renderShelves(); };
+      // 棚そのものを直す：名前・まとまり・並び・消す
+      const upd = (fn, el) => { const next = clone(st.shelves); const t = next.find(x => x.id === sh.id); fn(t, next); saveShelves(next, el); };
+      const nm = row.querySelector('.shname');
+      nm.onchange = () => upd(t => { t.name = nm.value.trim() || t.name; }, nm);
+      row.querySelectorAll('[data-g]').forEach(b => b.onclick = () => upd(t => { t.group = b.dataset.g; }, b));
+      row.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => upd((t, next) => {
+        const same = next.filter(x => x.group === t.group);
+        const k = same.indexOf(t) + (+b.dataset.mv);
+        if (k < 0 || k >= same.length) return;
+        const i1 = next.indexOf(t), i2 = next.indexOf(same[k]);
+        [next[i1], next[i2]] = [next[i2], next[i1]];
+      }, b));
+      row.querySelector('[data-del]').onclick = e => {
+        const b = e.currentTarget;
+        if (shDelArm !== sh.id) { shDelArm = sh.id; renderShelves(); setTimeout(() => { if (shDelArm === sh.id) { shDelArm = null; renderShelves(); } }, 3000); return; }
+        shDelArm = null;
+        // 消した印を残す（ほかの端末にも消えたと伝わるように）
+        upd(t => { t.name = ''; t.group = '__deleted'; t.sites = []; }, b);
+      };
       row.querySelectorAll('.x').forEach(x => x.onclick = () => {
         if (refuse({ type: 'removeSite', id: sh.id, site: x.dataset.e }, x.closest('.site'))) return;
         sh.sites = sh.sites.filter(y => y !== x.dataset.e);
@@ -575,6 +609,16 @@ function renderShelves() {
       box.append(row);
     }
   }
+  const addb = document.createElement('button');
+  addb.className = 'card addc'; addb.innerHTML = ic('plus', 22);
+  addb.onclick = () => {
+    const id = 's' + Math.random().toString(36).slice(2, 8);
+    const lv = [1, 1, 0];
+    openShelf = id;
+    saveShelves([...clone(st.shelves), { id, name: '新しい棚', group: 'fun', sites: [], levels: { mac: lv.slice(), cb: lv.slice(), phone: lv.slice() } }], addb)
+      .then(() => { const i = document.querySelector('.row.open .shname'); if (i) { i.focus(); i.select(); } });
+  };
+  box.append(addb);
   $('#exh').innerHTML = `<span style="color:var(--gold)">${ic('ticket', 16)}</span>例外`;
   $('#exlist').innerHTML = (st.exceptions || []).map(x => `<div class="site">${fav(x)}<span class="t">${esc(x)}</span><button class="x" data-e="${esc(x)}" aria-label="外す">${ic('x', 16)}</button></div>`).join('') +
     `<form class="add"><input placeholder="youtube.com/playlist?list=..." autocomplete="off" spellcheck="false"><button aria-label="足す">${ic('plus', 18)}</button></form>`;

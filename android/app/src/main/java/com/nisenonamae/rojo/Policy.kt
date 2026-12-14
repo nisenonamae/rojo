@@ -85,6 +85,7 @@ object Policy {
         val st = HashMap<String, Int>()
         // ふだんの決まり（セッション中も効く。10秒待ちはセッション中は閉じる）
         for (sh in shelves(cur)) {
+            if (sh.optString("group") == "__deleted") continue     // 消した棚
             val L = levels(sh)
             for (e in sites(sh)) {
                 var v = L.getOrElse(0) { 1 }
@@ -150,7 +151,7 @@ object Policy {
         if (s.seedVersion < 2) { s.seeded = emptySet(); s.seedVersion = 2 }   // 前の同期で消えた振り分けを、一度だけやり直す
         val before = s.settings
         val o = JSONObject(before.toString())
-        val all = shelves(o)
+        val all = shelves(o).filter { it.optString("group") != "__deleted" }
         val inShelf = all.flatMap { sites(it) }.toSet()
         val seeded = s.seeded.toMutableSet()
         var changed = false
