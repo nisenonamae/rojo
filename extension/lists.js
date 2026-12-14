@@ -190,14 +190,33 @@ async function showAppPicker(box, onPick) {
 const WD = '月火水木金土日'.split('');
 const hm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 let planPickFor = null;
+// 書き換えたスケジュールは「下書き」。確定を押すまで効かない（設定している途中で、いきなりセッションが始まらないように）
+let draftPlans = null;
+const savedPlans = () => st.pendingPlans || st.plans || [];
 function savePlans(plans, card) {
   if (planProblem(plans)) { shake(card || $('#plans')); renderPlans(true); return; }   // 決まりを破るなら変えない
+  draftPlans = JSON.stringify(plans) === JSON.stringify(savedPlans()) ? null : plans;
+  renderPlans(true);
+}
+function commitPlans() {
+  if (!draftPlans) return;
+  const plans = draftPlans;
+  draftPlans = null;
   if (st.locked) st.pendingPlans = plans; else st.plans = plans;
   renderPlans(true);
   refresh({ type: 'setPlans', plans });
 }
+function renderDraftBar() {
+  const bar = $('#pdraft');
+  if (!bar) return;
+  bar.style.display = draftPlans ? '' : 'none';
+  if (!draftPlans) return;
+  bar.innerHTML = `<button class="pdx" id="pdx" aria-label="やめる">${ic('arrow-back-up', 18)}</button><button class="pdok" id="pdok">${ic('check', 20)}<span>確定</span></button>`;
+  $('#pdok').onclick = commitPlans;
+  $('#pdx').onclick = () => { draftPlans = null; planPickFor = null; renderPlans(true); };
+}
 function renderWeek() {
-  const plans = st.pendingPlans || st.plans || [];
+  const plans = draftPlans || savedPlans();
   const box = $('#week');
   box.innerHTML = WD.map((w, d) => {
     const bars = plans.filter(p => p.days && p.days[d]).map(p => {
@@ -216,7 +235,8 @@ function renderPlans(force) {
   const box = $('#plans');
   const act = document.activeElement;
   if (!force && act && act.classList && act.classList.contains('tm') && box.contains(act)) return;   // 時刻を打っている最中だけ書き換えない
-  const plans = JSON.parse(JSON.stringify(st.pendingPlans || st.plans || []));
+  const plans = JSON.parse(JSON.stringify(draftPlans || savedPlans()));
+  renderDraftBar();
   box.innerHTML = '';
   plans.forEach((p, n) => {
     p.lists = p.lists || [];
@@ -259,7 +279,7 @@ function renderPlans(force) {
 }
 $('#addplan').innerHTML = ic('plus', 22);
 $('#addplan').onclick = () => {
-  const plans = JSON.parse(JSON.stringify(st.pendingPlans || st.plans || []));
+  const plans = JSON.parse(JSON.stringify(draftPlans || savedPlans()));
   const first = orderedLists()[0];
   plans.push({ id: Math.random().toString(36).slice(2, 9), lists: first ? [first.id] : [], from: '09:00', to: '12:00', days: [1, 1, 1, 1, 1, 0, 0], dv: [1, 1, 1] });
   planPickFor = plans.length - 1;
