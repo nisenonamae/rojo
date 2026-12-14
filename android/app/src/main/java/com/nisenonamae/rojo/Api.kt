@@ -45,7 +45,7 @@ object Api {
         when (m.optString("type")) {
             "status" -> if (s.token.isNotEmpty() && System.currentTimeMillis() - s.lastPull > 60_000) Sync.later(ctx)
             "start" -> {
-                val err = Lock.start(ctx, m.optInt("minutes", 25), m.optInt("strength", 1))
+                val err = Lock.start(ctx, m.optInt("minutes", 25), m.optInt("strength", 1), live = m.optBoolean("live", false))
                 return view(ctx, s).put("err", err ?: "")
             }
             "open" -> {
@@ -111,6 +111,18 @@ object Api {
             }
             "cancelLock" -> Lock.cancel(ctx)
             "setSets" -> { val o = s.settings; o.put("sets", m.optJSONArray("sets") ?: JSONArray()); changed(ctx, s, o) }
+            "setLive" -> {                       // 配信者の一覧（籠城中に足した人・OKにした人は、籠城が終わるまで見られない）
+                val src = m.optJSONArray("live") ?: JSONArray(); val out = JSONArray()
+                for (i in 0 until minOf(src.length(), 60)) {
+                    val x = src.optJSONObject(i) ?: continue
+                    if (x.optString("id").isEmpty() || !Live.chOk(x.optString("p"), x.optString("ch"))) continue
+                    val y = JSONObject().put("id", x.optString("id")).put("p", x.optString("p")).put("ch", x.optString("ch"))
+                        .put("name", x.optString("name", x.optString("ch")).take(60)).put("ok", x.optBoolean("ok"))
+                    if (x.optString("h").isNotEmpty()) y.put("h", x.optString("h").take(60))
+                    out.put(y)
+                }
+                val o = s.settings; o.put("live", out); changed(ctx, s, o)
+            }
             "reward" -> if (!locked) {
                 Lock.settleReward(s)
                 val bal = s.reward.optDouble("bal", 0.0)
@@ -191,6 +203,9 @@ object Api {
             .put("shelves", o.optJSONArray("shelves")).put("lockSnap", s.lockSnap ?: JSONObject.NULL)
             .put("exceptions", o.optJSONArray("exceptions") ?: JSONArray())
             .put("sets", o.optJSONArray("sets") ?: JSONArray()).put("plans", o.optJSONArray("plans") ?: JSONArray())
+            .put("live", o.optJSONArray("live") ?: JSONArray())
+            .put("liveOk", if (c.locked) s.liveOk else true)
+            .put("liveNow", Live.allowed(s, c.locked))
             .put("parked", JSONArray())
             .put("reward", JSONObject().put("bal", s.reward.optDouble("bal", 0.0)).put("on", c.rewardOn))
             .put("week", week(s))

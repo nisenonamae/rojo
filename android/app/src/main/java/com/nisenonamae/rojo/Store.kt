@@ -49,6 +49,8 @@ class Store(ctx: Context) {
         get() = str("pendingPlans", "").let { if (it.isEmpty()) null else try { JSONArray(it) } catch (e: Exception) { null } }
         set(v) { putStr("pendingPlans", v?.toString() ?: "") }
 
+    /** この籠城で配信を見てよいか */
+    var liveOk: Boolean get() = p.getBoolean("liveOk", false); set(v) { p.edit().putBoolean("liveOk", v).commit() }
     /** 籠城を始めたときの設定（途中で緩めても籠城が終わるまで効かない） */
     var lockSnap: JSONObject?
         get() = str("lockSnap", "").let { if (it.isEmpty()) null else try { JSONObject(it) } catch (e: Exception) { null } }

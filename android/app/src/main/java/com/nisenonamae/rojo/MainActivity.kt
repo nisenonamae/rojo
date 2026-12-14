@@ -6,7 +6,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.content.pm.ActivityInfo
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.widget.FrameLayout
 import android.webkit.WebSettings
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -31,6 +37,9 @@ class MainActivity : Activity() {
     private var shown = false
     private var loadedAt = 0L
     private var fellBack = false
+    private lateinit var root: FrameLayout
+    private var full: View? = null
+    private var fullCb: WebChromeClient.CustomViewCallback? = null
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         Lock.exec.execute { Revive.ensureGuard(this); Lock.reconcile(this, Store(this)); js("window.refresh && refresh()") }
@@ -48,6 +57,20 @@ class MainActivity : Activity() {
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.cacheMode = WebSettings.LOAD_NO_CACHE      // 開くたびに新しい画面を取る（読めなければ控え）
+        web.settings.mediaPlaybackRequiresUserGesture = false   // 配信：押したらすぐ音つきで流れる
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        // 配信の全画面：横向きにして画面いっぱいに
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowCustomView(view: View, cb: CustomViewCallback) {
+                if (full != null) { cb.onCustomViewHidden(); return }
+                full = view; fullCb = cb
+                root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            }
+            override fun onHideCustomView() { exitFull() }
+        }
         web.addJavascriptInterface(Bridge(), "RojoA")
         web.webViewClient = object : WebViewClient() {
             override fun onReceivedError(v: WebView, req: WebResourceRequest, err: WebResourceError) { if (req.isForMainFrame) fallback() }
@@ -58,7 +81,9 @@ class MainActivity : Activity() {
                 return !(u.startsWith(REMOTE) || u.startsWith(LOCAL))
             }
         }
-        setContentView(web)
+        root = FrameLayout(this)
+        root.addView(web)
+        setContentView(root)
         Lock.exec.execute {
             val s = Store(this)
             Policy.seed(this, s)            // 入っているアプリを棚に振り分ける（はじめて見たものだけ）
@@ -102,6 +127,25 @@ class MainActivity : Activity() {
         else js("window.refresh && refresh()")
     }
 
+    private fun exitFull() {
+        val v = full ?: return
+        root.removeView(v); full = null
+        fullCb?.onCustomViewHidden(); fullCb = null
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = 0
+    }
+
+    /** 戻る：全画面 → 見る画面 → いつもどおり の順に閉じる */
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (full != null) { exitFull(); return }
+        web.evaluateJavascript("window.liveBack ? liveBack() : false") { r ->
+            @Suppress("DEPRECATION")
+            if (r != "true") super.onBackPressed()
+        }
+    }
+
     override fun onDestroy() {
         Api.onChange = null
         Shizuku.removeRequestPermissionResultListener(permListener)
@@ -115,6 +159,11 @@ class MainActivity : Activity() {
         /** 画面からの頼みを裏で処理して、終わったら __rojo(id, 結果) で返す */
         @JavascriptInterface
         fun callAsync(id: Int, json: String) {
+            val m = try { JSONObject(json) } catch (e: Exception) { JSONObject() }
+            if (m.optString("type") == "peek") {         // 配信中かを調べる：ほかの頼みを待たせないよう別の列で
+                Live.exec.execute { js("window.__rojo && window.__rojo($id, ${Live.peek(m.optString("url"))})") }
+                return
+            }
             Lock.exec.execute {
                 val res = try { Api.handle(this@MainActivity, this@MainActivity, JSONObject(json)) }
                           catch (e: Throwable) { JSONObject().put("error", e.message ?: e.toString()) }

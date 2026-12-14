@@ -49,7 +49,7 @@ object Shared {
         }
     }
 
-    fun pushLater(ctx: Context, until: Long, strength: Int, key: String, cancelUntil: Long) {
+    fun pushLater(ctx: Context, until: Long, strength: Int, key: String, cancelUntil: Long, live: Boolean = false) {
         val app = ctx.applicationContext
         exec.execute {
             try {
@@ -59,7 +59,8 @@ object Shared {
                 write(s.token) { r ->
                     val rUntil = r.optLong("until"); val rStr = r.optInt("strength", 1)
                     val active = rUntil > now
-                    if (active && rUntil >= until && rStr >= strength) return@write null
+                    val rLive = r.optBoolean("live", false)
+                    if (active && rUntil >= until && rStr >= strength && (live || !rLive)) return@write null
                     val longer = !active || until >= rUntil
                     JSONObject()
                         .put("until", if (active) maxOf(rUntil, until) else until)
@@ -67,6 +68,7 @@ object Shared {
                         .put("key", if (longer) key else r.optString("key"))
                         .put("cancelUntil", if (longer) cancelUntil else r.optLong("cancelUntil"))
                         .put("cancelled", r.optJSONArray("cancelled") ?: JSONArray())
+                        .put("live", if (active) rLive && live else live)      // どこか1台でも「だめ」ならだめ
                         .put("by", "phone")
                 }
             } catch (_: Exception) {}
@@ -103,9 +105,10 @@ object Shared {
                 Lock.endLock(ctx, s, cancelled = true); return
             }
             val until = r.optLong("until"); val str = r.optInt("strength", 1); val key = r.optString("key")
+            val live = r.optBoolean("live", false)
             if (until > now && !(key.isNotEmpty() && key in cancelled) &&
-                (!Lock.isLocked(s) || s.lockUntil < until - 30_000 || s.strength < str)) {
-                Lock.start(ctx, ((until - now) / 60_000 + 1).toInt(), str, key, r.optLong("cancelUntil"), fromShared = true)
+                (!Lock.isLocked(s) || s.lockUntil < until - 30_000 || s.strength < str || (s.liveOk && !live))) {
+                Lock.start(ctx, ((until - now) / 60_000 + 1).toInt(), str, key, r.optLong("cancelUntil"), fromShared = true, live = live)
             }
         }
     }

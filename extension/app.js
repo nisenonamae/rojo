@@ -73,7 +73,7 @@ const LV_IC = ['door', 'door-off', 'wall'];
 const ST_IC = { 0: 'lock', 1: 'check', 2: 'hourglass' };
 
 let st = null, skew = 0, tab = 0, devSel = 'all', lvSel = 1, openShelf = null;
-let min = 50, str = 1, setSel = 0;
+let min = 50, str = 1, setSel = 0, liveSel = false;
 
 const host = u => { try { return new URL(/^https?:/.test(u) ? u : 'https://' + u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
 function fav(entry, big) {
@@ -103,14 +103,16 @@ function renderTop() {
 }
 $('#cloud').onclick = () => { go(3); if (st && st.sync.has) refresh({ type: 'syncNow' }); };
 
-const TABS = ['clock', 'layout-list', 'calendar', 'chart-bar'];
-$('#bn').innerHTML = TABS.map((t, i) => `<button data-i="${i}" aria-label="${['輪', '棚', '予定', '記録'][i]}">${ic(t, 24)}</button>`).join('');
+const TABS = ['clock', 'layout-list', 'calendar', 'chart-bar', 'broadcast'];
+const TAB_ORDER = [0, 4, 1, 2, 3];           // 並び：輪・配信・棚・予定・記録
+$('#bn').innerHTML = TAB_ORDER.map(i => `<button data-i="${i}" aria-label="${['輪', '棚', '予定', '記録', '配信'][i]}">${ic(TABS[i], 24)}</button>`).join('');
 document.querySelectorAll('#bn button').forEach(b => b.onclick = () => go(+b.dataset.i));
 function go(i) {
   tab = i;
   document.querySelectorAll('.scr').forEach((s, j) => s.classList.toggle('on', i === j));
-  document.querySelectorAll('#bn button').forEach((b, j) => b.classList.toggle('on', i === j));
+  document.querySelectorAll('#bn button').forEach(b => b.classList.toggle('on', i === +b.dataset.i));
   try { localStorage.setItem('rojo-tab', i); } catch (e) {}
+  if (i === 4 && typeof checkAll === 'function' && st) { renderLive(); checkAll(); }
 }
 
 let first = true;
@@ -123,6 +125,7 @@ function render() {
   renderShelves();
   renderPlans();
   renderRecord();
+  if (typeof liveGuard === 'function') liveGuard();
 }
 
 // ---- 輪 ----
@@ -206,6 +209,11 @@ function renderRing() {
   if (!L) {
     $('#str').innerHTML = [1, 2].map(v => `<button data-v="${v}" class="${str === v ? 'on' : ''}" aria-label="${v === 1 ? 'ふつうの籠城' : '強い籠城'}">${ic(LV_IC[v], 22)}</button>`).join('');
     $('#str').querySelectorAll('button').forEach(b => b.onclick = () => { str = +b.dataset.v; renderRing(); });
+    const lb = $('#livebtn');                      // 籠城中に配信を見てよいか（籠城中もOKにした人だけ）
+    lb.className = 'livebtn' + (liveSel ? ' on' : '');
+    lb.innerHTML = ic(liveSel ? 'broadcast' : 'broadcast-off', 22);
+    lb.style.display = (st.live || []).some(x => x.ok) ? '' : 'none';
+    lb.onclick = () => { liveSel = !liveSel; renderRing(); };
     $('#sets').innerHTML = (st.sets || []).map((s, i) => `<button class="dot ${setSel === i ? 'on' : ''}" data-i="${i}">${esc(s.k)}</button>`).join('');
     $('#sets').querySelectorAll('button').forEach(b => b.onclick = () => {
       setSel = +b.dataset.i;
@@ -316,7 +324,7 @@ svg.addEventListener('pointerdown', e => {
   drag = true; svg.setPointerCapture(e.pointerId); dragTo(a);
 });
 async function startLock() {
-  const r = await send({ type: 'start', minutes: min, strength: str });
+  const r = await send({ type: 'start', minutes: min, strength: str, live: liveSel });
   if (r && r.err) { go(0); shake($('#setup') || svg); }
   if (r && !r.error) { st = r; skew = st.now - Date.now(); render(); }
 }
@@ -462,11 +470,12 @@ function renderPlans(force) {
     c.innerHTML = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
         <button class="ib on" data-a="str" aria-label="強さ" style="color:${p.str === 2 ? '#e06a5a' : '#e0a83e'}">${ic(LV_IC[p.str], 24)}</button>
         <input type="time" class="tm" data-a="from" value="${esc(p.from)}"><span style="color:var(--mute)">–</span><input type="time" class="tm" data-a="to" value="${esc(p.to)}">
-        <span style="flex:1"></span><button class="ib" data-a="del" aria-label="消す">${ic('trash', 18)}</button></div>
+        <span style="flex:1"></span><button class="ib ${p.live ? 'on' : ''}" data-a="live" aria-label="配信" style="${p.live ? 'color:#ff8b8e' : ''}">${ic(p.live ? 'broadcast' : 'broadcast-off', 20)}</button><button class="ib" data-a="del" aria-label="消す">${ic('trash', 18)}</button></div>
       <div style="display:flex;justify-content:space-between">${WD.map((w, i) => `<button class="wd ${p.days[i] ? 'on' : ''}" data-d="${i}">${w}</button>`).join('')}</div>
       <div style="display:flex;gap:12px;margin-top:10px">${DEVS.map((d, i) => `<button class="ib ${p.dv[i] ? 'on' : ''}" data-v="${i}" aria-label="${d}">${ic(DEV_IC[d], 20)}</button>`).join('')}</div>`;
     c.querySelector('[data-a=str]').onclick = () => { p.str = p.str === 2 ? 1 : 2; savePlans(plans, c); };
     c.querySelector('[data-a=del]').onclick = () => { plans.splice(n, 1); savePlans(plans, c); };
+    c.querySelector('[data-a=live]').onclick = () => { p.live = !p.live; savePlans(plans, c); };
     c.querySelectorAll('.tm').forEach(t => t.onchange = () => {
       const v = planMin(t.value);
       if (isNaN(v)) return;

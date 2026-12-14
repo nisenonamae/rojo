@@ -86,6 +86,47 @@
   .scr { display: none; }
   .scr.on { display: block; }
   .ic { display: block; }
+  .lvh { display: flex; gap: 6px; align-items: center; justify-content: center; color: var(--red); margin: 2px 0 10px; }
+  .lvgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 10px; }
+  .lv { background: var(--wall); border-radius: 14px; overflow: hidden; cursor: pointer; transition: transform .12s; }
+  .lv:active { transform: scale(.98); }
+  .lv .th { aspect-ratio: 16/9; background: var(--wall2) center/cover; display: flex; align-items: center; justify-content: center; position: relative; color: var(--mute); }
+  .lv:not(.on) .th { filter: saturate(.4); }
+  .lv:not(.on) .lb { opacity: .6; }
+  .lv .ld { position: absolute; left: 8px; top: 8px; background: #e5484d; color: #fff; font-size: 11px; padding: 2px 7px; border-radius: 5px; letter-spacing: .5px; animation: pul 1.6s infinite; }
+  @keyframes pul { 50% { opacity: .55; } }
+  .lv.no .th > *:not(.lk) { opacity: .25; }
+  .lv .lk { position: absolute; color: var(--red); }
+  .lv .lb { display: flex; align-items: center; gap: 6px; padding: 8px 8px 6px 10px; font-size: 14px; }
+  .lv .nm2 { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .lv .tt { font-size: 11px; color: var(--dim); padding: 0 10px 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .lv.add { border: 1.5px dashed var(--line); background: none; }
+  .okb { background: none; border: 0; color: var(--mute); cursor: pointer; display: flex; padding: 3px; }
+  .okb.on { color: #7fd3a6; }
+  .lvedit { display: flex; justify-content: flex-end; margin-top: 10px; }
+  #s4.del .lv[data-id] { outline: 2px solid var(--red); outline-offset: -2px; }
+  body.watching .app { max-width: none; padding: 0; }
+  body.watching .top, body.watching .bn { display: none; }
+  body.watching .body { padding: 0; }
+  .wt { display: flex; flex-direction: column; height: 100vh; background: #000; }
+  .wbar2 { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--bg); min-height: 44px; }
+  .wn { font-size: 15px; white-space: nowrap; }
+  .wtt { flex: 1; font-size: 12px; color: var(--dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .wmain { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .wp { width: 100%; aspect-ratio: 16/9; max-height: 100%; background: #000; flex-shrink: 0; }
+  .wp iframe, .wc iframe { width: 100%; height: 100%; border: 0; display: block; }
+  .wc { flex: 1; display: none; min-height: 0; background: var(--bg); }
+  .wt.chat .wc { display: block; }
+  .wt:not(.chat) .wp { flex: 1; aspect-ratio: auto; }
+  .wt.wide .wbar2 { display: none; }
+  .wt.wide .wp { flex: 1; aspect-ratio: auto; }
+  .wt.wide .wc { display: none; }
+  .wt.wide::after { content: ''; }
+  @media (min-aspect-ratio: 4/3) { .wmain { flex-direction: row; } .wp { flex: 1; aspect-ratio: auto; height: 100%; } .wt.chat .wc { flex: 0 0 340px; } }
+  .wexit { position: fixed; right: 10px; top: 10px; z-index: 5; background: rgba(0,0,0,.5); border: 0; color: #fff; border-radius: 50%; width: 38px; height: 38px; display: none; align-items: center; justify-content: center; cursor: pointer; }
+  .wt.wide .wexit { display: flex; }
+  .livebtn { width: 46px; height: 38px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--wall); border: 1.5px solid transparent; color: var(--mute); cursor: pointer; }
+  .livebtn.on { border-color: #e5484d; color: #ff8b8e; }
   .shake { animation: sh .3s; }
   @keyframes sh { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 </style>
@@ -116,6 +157,7 @@
       <div id="pre">
         <div class="center" style="margin-bottom:12px">
           <div class="seg" id="str" style="width:140px"></div>
+          <button class="livebtn" id="livebtn" aria-label="配信を見てよい"></button>
           <div class="center" id="sets" style="gap:6px"></div>
         </div>
         <button class="rw" id="reward"></button>
@@ -160,6 +202,9 @@
       </div>
       <div class="card" id="conn"></div>
     </div>
+
+    <!-- 配信 -->
+    <div class="scr" id="s4"></div>
   </div>
 
   <div class="bn" id="bn"></div>
@@ -167,5 +212,6 @@
 <script src="icons.js"></script>
 <script src="rules.js"></script>
 <script src="app.js"></script>
+<script src="live.js"></script>
 </body>
 </html>

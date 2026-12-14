@@ -26,6 +26,8 @@ object Merge {
         m["exceptions"] = (set.optJSONArray("exceptions") ?: JSONArray()).toString()
         m["sets"] = (set.optJSONArray("sets") ?: JSONArray()).toString()
         m["plans"] = (set.optJSONArray("plans") ?: JSONArray()).toString()
+        val live = set.optJSONArray("live")
+        if (live != null && live.length() > 0) m["live"] = live.toString()     // 配信者（空なら項目を作らない）
         return m
     }
 
@@ -74,7 +76,7 @@ object Merge {
         }
         return JSONObject().put("shelves", outShelves)
             .put("exceptions", JSONArray(pick["exceptions"] ?: "[]")).put("sets", JSONArray(pick["sets"] ?: "[]"))
-            .put("plans", JSONArray(pick["plans"] ?: "[]")).put("stamps", stamps)
+            .put("plans", JSONArray(pick["plans"] ?: "[]")).put("live", JSONArray(pick["live"] ?: "[]")).put("stamps", stamps)
             .put("updatedAt", maxOf(L.optLong("updatedAt"), R.optLong("updatedAt")))
     }
 

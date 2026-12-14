@@ -97,13 +97,15 @@ async function writeShared(mutate) {
 async function pushShared(e, dev, now) {
   await writeShared(r => {
     const active = r.until > now;
-    if (active && r.until >= e.until && r.strength >= e.strength) return null;
+    const live = e.live === true;
+    if (active && r.until >= e.until && r.strength >= e.strength && (live || r.live !== true)) return null;
     const longer = !active || e.until >= r.until;
     return {
       until: active ? Math.max(r.until, e.until) : e.until,
       strength: active ? Math.max(r.strength, e.strength) : e.strength,
       key: longer ? e.key : r.key,
       cancelUntil: longer ? e.cancelUntil : r.cancelUntil,
+      live: active ? (r.live === true && live) : live,          // 配信は、どこか1台でも「だめ」ならだめ
       cancelled: (r.cancelled || []).slice(-20),
       by: dev
     };
@@ -113,7 +115,7 @@ async function pullShared() {
   const { data: r } = await readFile(LOCK_PATH);
   if (!r) return;
   if ((r.cancelled || []).length) await core({ type: 'b:cancelled', keys: r.cancelled });
-  if (r.until) await core({ type: 'b:startShared', until: r.until, strength: r.strength, key: r.key, cancelUntil: r.cancelUntil });
+  if (r.until) await core({ type: 'b:startShared', until: r.until, strength: r.strength, key: r.key, cancelUntil: r.cancelUntil, live: r.live === true });
 }
 
 // ---- 本体からの知らせ ----

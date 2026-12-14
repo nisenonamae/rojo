@@ -50,6 +50,8 @@ const DEFAULTS = {
   shelves: null, exceptions: [], sets: DEFAULT_SETS, plans: [],
   updatedAt: 0, stamps: {},
   lockSnap: null,
+  live: [],          // 配信者 [{id, p:'twitch'|'youtube'|'kick', ch, name, ok}]（ok＝籠城中も見てよい）
+  liveOk: false,     // この籠城で配信を見てよいか
   lockKey: '', cancelUntil: 0, cancelledKeys: [], pendingPlans: null,
   passes: {},
   reward: { bal: 0, on: false, at: 0 },
@@ -133,6 +135,28 @@ function compute(s) {
   return { locked, idx, strong: locked && s.strength === 2, st, ex, rewardOn };
 }
 
+// ---- 配信：籠城の配信の画面に映すものだけ通す ----
+// 通すのは「登録した配信者の、埋め込みの再生画面とチャット」だけ。サイトそのものは棚のとおり
+const LIVE_HOME = ['nisenonamae.github.io'];
+const chOk = (p, ch) => p === 'youtube' ? /^UC[\w-]{22}$/.test(ch) : /^[a-z0-9_]{2,40}$/i.test(ch);
+function livePatterns(st) {
+  const ch = reEsc(st.ch);
+  if (st.p === 'twitch') return [`^https://player\\.twitch\\.tv/\\?([^#]*&)?channel=${ch}(&|#|$)`, `^https://www\\.twitch\\.tv/embed/${ch}/chat`];
+  if (st.p === 'youtube') return [`^https://www\\.youtube(-nocookie)?\\.com/embed/live_stream\\?([^#]*&)?channel=${ch}(&|#|$)`, `^https://www\\.youtube\\.com/live_chat\\?`];
+  if (st.p === 'kick') return [`^https://player\\.kick\\.com/${ch}([/?#]|$)`, `^https://kick\\.com/popout/${ch}/chat`];
+  return [];
+}
+function liveAllowed(s) {
+  const locked = isLocked(s);
+  let list = (s.live || []).filter(x => x && chOk(x.p, x.ch));
+  if (locked) {
+    if (!s.liveOk) return [];
+    const snap = (s.lockSnap && s.lockSnap.live) || [];          // 籠城を始めたときに「籠城中もOK」だった人だけ
+    list = list.filter(x => x.ok && snap.some(y => y.id === x.id && y.ok && y.ch === x.ch && y.p === x.p));
+  }
+  return list;
+}
+
 // URL がいまどうなるか（ページの中での移動を見張るのに使う）
 function urlState(url, c) {
   let u;
@@ -185,6 +209,11 @@ async function applyRules(s) {
       : `^(https?://([^/]*\\.)?${reEsc(e)}([/?#:].*)?)$`;
     rules.push({ id: 200 + i, priority: 3, action: { type: 'redirect', redirect: { regexSubstitution: WAIT_PAGE + '#\\1' } }, condition: { regexFilter: pat, resourceTypes: ['main_frame'] } });
   });
+  // 配信の画面：登録した配信者の再生画面だけ（その中の動画・チャットの通信ごと）通す
+  liveAllowed(s).flatMap(livePatterns).slice(0, 60).forEach((re, i) => rules.push({ id: 500 + i, priority: 6, action: { type: 'allowAllRequests' },
+    condition: { regexFilter: re, resourceTypes: ['sub_frame'], initiatorDomains: LIVE_HOME } }));
+  // 配信中かどうかを読む（本体だけ。棚で閉じていても読む。開くわけではない）
+  rules.push({ id: 7, priority: 6, action: { type: 'allow' }, condition: { initiatorDomains: [chrome.runtime.id], requestDomains: ['youtube.com', 'kick.com', 'nicovideo.jp', 'decapi.me'], resourceTypes: ['xmlhttprequest', 'other'] } });
   // 例外（このページだけは開く）
   c.ex.forEach((x, i) => rules.push({ id: 300 + i, priority: 5, action: { type: 'allowAllRequests' }, condition: { urlFilter: '||' + x, resourceTypes: ['main_frame'] } }));
 
@@ -193,7 +222,7 @@ async function applyRules(s) {
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: old.map(r => r.id), addRules: rules });
   } catch (e) {
     // 正規表現などで入れられないルールがあったら、10秒待ちを閉じるに切り替えて入れ直す
-    const safe = rules.filter(r => r.id < 200 || r.id >= 300);
+    const safe = rules.filter(r => r.id < 200 || (r.id >= 300 && r.id < 500));
     const waitDom = waitE.filter(x => !isPath(x));
     if (waitDom.length) safe.push({ id: 6, priority: 3, action: blockedTo, condition: { requestDomains: waitDom, resourceTypes: ['main_frame'] } });
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: old.map(r => r.id), addRules: safe });
@@ -235,7 +264,7 @@ async function evaluate() {
 
 async function endLock(cancelled) {
   const s = await getState();
-  const patch = { lockUntil: 0, lockStart: 0, lockSnap: null, lockKey: '', cancelUntil: 0 };
+  const patch = { lockUntil: 0, lockStart: 0, lockSnap: null, lockKey: '', cancelUntil: 0, liveOk: false };
   if (!cancelled) {                              // 取り消したときは、ごほうびも記録もつけない
     const mins = Math.max(0, (s.lockUntil - s.lockStart) / 60e3);
     patch.reward = { ...s.reward, bal: Math.min(REWARD_CAP, (s.reward.bal || 0) + mins * REWARD_RATE) };
@@ -401,7 +430,8 @@ async function startLock(minutes, strength, meta) {
   const until = Math.max(s.lockUntil || 0, n + minutes * 60e3);   // 延ばせても縮められない
   const start = was ? s.lockStart : n;
   const str = was ? Math.max(s.strength, strength) : strength;      // 強めることはできても弱められない
-  const snap = was && s.lockSnap ? s.lockSnap : { shelves: clone(s.shelves), exceptions: clone(s.exceptions || []) };
+  const snap = was && s.lockSnap ? s.lockSnap : { shelves: clone(s.shelves), exceptions: clone(s.exceptions || []), live: clone(s.live || []) };
+  const liveOk = was ? (!!s.liveOk && meta.live === true) : meta.live === true;   // 配信は「見てよい」から「だめ」にしかできない
 
   const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
   const parked = (s.parked || []).slice();
@@ -412,9 +442,9 @@ async function startLock(minutes, strength, meta) {
   const seen = new Set();
   const uniq = parked.filter(p => !seen.has(p.url) && seen.add(p.url)).slice(-50);
 
-  const extendsLock = until > (s.lockUntil || 0) || str > (s.strength || 0);
+  const extendsLock = until > (s.lockUntil || 0) || str > (s.strength || 0) || (was && !!s.liveOk && !liveOk);
   await chrome.storage.local.set({
-    lockUntil: until, lockStart: start, strength: str, lockSnap: snap, parked: uniq,
+    lockUntil: until, lockStart: start, strength: str, lockSnap: snap, parked: uniq, liveOk,
     reward: { ...s.reward, on: false }, passes: {},
     lockKey: was ? s.lockKey : (meta.key || ''),
     cancelUntil: was ? s.cancelUntil : (meta.cancelUntil || 0)
@@ -424,7 +454,7 @@ async function startLock(minutes, strength, meta) {
   scheduleEnd(s);
   reportLock(s);
   // 三台同時：ほかの端末にも広げる（ほかから来たものは送り返さない）
-  if (!meta.fromShared && extendsLock) brainEvent({ type: 'lockStarted', lock: { until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil } });
+  if (!meta.fromShared && extendsLock) brainEvent({ type: 'lockStarted', lock: { until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil, live: !!s.liveOk } });
   if (!(await findLauncher()) || !was) await openPopup(LAUNCHER);
   for (const w of wins) { try { await chrome.windows.remove(w.id); } catch (e) {} }
 }
@@ -442,7 +472,7 @@ function duePlan(s) {                       // 今始まるべき予定（なけ
     const endAt = new Date(d); endAt.setHours(Math.floor(b / 60), b % 60, 0, 0);
     const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}|${p.from}|${p.to}`;
     if ((s.cancelledKeys || []).includes(key)) continue;              // 始まりに取り消した予定は、もう始めない
-    if (isLocked(s) && s.lockUntil >= endAt.getTime() - 60e3 && s.strength >= p.str) continue;
+    if (isLocked(s) && s.lockUntil >= endAt.getTime() - 60e3 && s.strength >= p.str && (p.live === true || !s.liveOk)) continue;
     return { p, key, endAt: endAt.getTime() };
   }
   return null;
@@ -468,12 +498,12 @@ async function checkPlans() {
   const s = await getState();
   const due = duePlan(s);
   if (!due) return;
-  await startLock(Math.ceil((due.endAt - nowOf(s)) / 60e3), due.p.str, { key: due.key, cancelUntil: nowOf(s) + CANCEL_MIN * 60e3 });
+  await startLock(Math.ceil((due.endAt - nowOf(s)) / 60e3), due.p.str, { key: due.key, cancelUntil: nowOf(s) + CANCEL_MIN * 60e3, live: due.p.live === true });
 }
 
 // ---- 設定（GitHub への同期は頭脳が受け持つ）----
-const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'stamps', 'updatedAt'];
-const pickSettings = s => ({ shelves: s.shelves, exceptions: s.exceptions || [], sets: s.sets || [], plans: s.plans || [], stamps: s.stamps || {}, updatedAt: s.updatedAt || 0 });
+const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'live', 'stamps', 'updatedAt'];
+const pickSettings = s => ({ shelves: s.shelves, exceptions: s.exceptions || [], sets: s.sets || [], plans: s.plans || [], live: s.live || [], stamps: s.stamps || {}, updatedAt: s.updatedAt || 0 });
 
 async function gh(token, method, body, path) {
   const r = await fetch(`https://api.github.com/repos/${REPO}/contents/${path || SETTINGS_PATH}`, {
@@ -530,6 +560,7 @@ const sanitizeSettings = o => ({
   exceptions: Array.isArray(o.exceptions) ? o.exceptions : [],
   sets: Array.isArray(o.sets) ? o.sets : [],
   plans: Array.isArray(o.plans) ? o.plans : [],
+  live: Array.isArray(o.live) ? o.live : [],
   stamps: o.stamps && typeof o.stamps === 'object' ? o.stamps : {},
   updatedAt: Number(o.updatedAt) || 0
 });
@@ -542,7 +573,7 @@ async function handleBrain(m) {
       return {
         device: DEV, now: nowOf(s), locked: isLocked(s), hasToken: !!s.sync.token,
         settings: pickSettings(s),
-        lock: { until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil },
+        lock: { until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil, live: !!s.liveOk },
         cancelledKeys: s.cancelledKeys || [],
         sync: { ok: s.sync.ok, lastPull: s.sync.lastPull || 0 },
         appsPull: s.appsPull || 0, phoneAppsCount: (s.phoneApps || []).length
@@ -577,8 +608,9 @@ async function handleBrain(m) {
         const str = m.strength === 2 ? 2 : 1;
         if (until <= now) return;
         if (m.key && (st.cancelledKeys || []).includes(m.key)) return;
-        if (isLocked(st) && st.lockUntil >= until - 30e3 && st.strength >= str) return;
-        await startLock(Math.ceil((until - now) / 60e3), str, { key: m.key || '', cancelUntil: Number(m.cancelUntil) || 0, fromShared: true });
+        const live = m.live === true;
+        if (isLocked(st) && st.lockUntil >= until - 30e3 && st.strength >= str && (live || !st.liveOk)) return;
+        await startLock(Math.ceil((until - now) / 60e3), str, { key: m.key || '', cancelUntil: Number(m.cancelUntil) || 0, fromShared: true, live });
         await enforceTabs();
         notifyUI();
       });
@@ -657,6 +689,9 @@ function view(s) {
     exceptions: s.exceptions,
     sets: s.sets,
     plans: s.plans,
+    live: s.live || [],
+    liveOk: c.locked ? !!s.liveOk : true,
+    liveNow: liveAllowed(s).map(x => x.id),          // 今この画面で見られる配信者
     parked: s.parked,
     reward: { bal: s.reward.bal, on: c.rewardOn },
     week: weekStats(s),
@@ -665,9 +700,21 @@ function view(s) {
   };
 }
 
+// 配信中かどうかを調べるために、配信サイトのページを読む（読むだけ。開くわけではない。待たせないよう、ほかの頼みと並べない）
+async function peek(u) {
+  u = String(u || '');
+  if (!/^https:\/\/(www\.youtube\.com|kick\.com|live\.nicovideo\.jp|decapi\.me)\//.test(u)) return { error: 'host' };
+  try {
+    const r = await fetch(u, { credentials: 'omit', cache: 'no-store', headers: { 'Accept-Language': 'ja' } });
+    const t = await r.text();
+    return { status: r.status, url: r.url, text: t.slice(0, 1500000) };
+  } catch (e) { return { error: String(e) }; }
+}
+
 // ---- 出撃ページとのやりとり ----
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (!m || m.type === 'state-changed' || m.to) return;
+  if (m.type === 'peek') { peek(m.url).then(reply); return true; }
   if (String(m.type || '').startsWith('b:')) {             // 頭脳から（見えない窓からだけ受ける）
     if (!sender.url || !sender.url.startsWith(OFFSCREEN)) return;
     handleBrain(m).then(reply, e => reply({ error: String(e) }));
@@ -693,7 +740,7 @@ async function handle(m, sender, later) {
         if (s.sync.token && Date.now() - (s.sync.lastPull || 0) > 60e3) brainEvent({ type: 'syncNow' });
         break;
       case 'start':
-        await startLock(m.minutes, m.strength);
+        await startLock(m.minutes, m.strength, { live: m.live === true });
         await enforceTabs();
         break;
       case 'open':
@@ -769,6 +816,12 @@ async function handle(m, sender, later) {
       case 'setSets':
         await changed({ sets: m.sets });
         break;
+      case 'setLive': {                              // 配信者の一覧（籠城中に足した人・OKにした人は、籠城が終わるまで見られない）
+        const list = (Array.isArray(m.live) ? m.live : []).filter(x => x && x.id && chOk(x.p, x.ch)).slice(0, 60)
+          .map(x => ({ id: String(x.id), p: x.p, ch: String(x.ch), name: String(x.name || x.ch).slice(0, 60), ok: !!x.ok, ...(x.h ? { h: String(x.h).slice(0, 60) } : {}) }));
+        await changed({ live: list });
+        break;
+      }
       case 'reward':
         if (!locked) {
           await settleReward(s);

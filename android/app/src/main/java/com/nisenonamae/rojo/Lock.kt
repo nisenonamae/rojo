@@ -126,7 +126,7 @@ object Lock {
     }
 
     /** 籠城を始める。うまくいかなかった理由を返す（null なら成功） */
-    fun start(ctx: Context, minutes: Int, strength: Int, key: String = "", cancelUntil: Long = 0, fromShared: Boolean = false): String? {
+    fun start(ctx: Context, minutes: Int, strength: Int, key: String = "", cancelUntil: Long = 0, fromShared: Boolean = false, live: Boolean = false): String? {
         val s = Store(ctx)
         if (!GuardService.running && !Revive.ensureGuard(ctx)) return "guard"
         if (!Shell.ready()) return "shizuku"
@@ -135,7 +135,7 @@ object Lock {
         val m = minutes.coerceIn(1, MAX_MIN)
         val n = now(s)
         val was = isLocked(s)
-        val before = s.lockUntil; val beforeStr = s.strength
+        val before = s.lockUntil; val beforeStr = s.strength; val beforeLive = was && s.liveOk
         s.lockUntil = maxOf(s.lockUntil, n + m * 60_000L)          // 延ばせても縮められない
         if (!was) {
             s.lockStart = n
@@ -144,12 +144,17 @@ object Lock {
             s.cancelUntil = cancelUntil
             val cur = s.settings
             s.lockSnap = JSONObject().put("shelves", cur.optJSONArray("shelves")).put("exceptions", cur.optJSONArray("exceptions") ?: JSONArray())
-        } else if (strength == 2) s.strength = 2                     // 強めることはできても弱められない
+                .put("live", cur.optJSONArray("live") ?: JSONArray())
+            s.liveOk = live
+        } else {
+            if (strength == 2) s.strength = 2                        // 強めることはできても弱められない
+            if (!live) s.liveOk = false                              // 配信も「だめ」にしかできない
+        }
         s.reward = s.reward.put("on", false)
         s.passes = JSONObject()
         reconcile(ctx, s)
         // 三台同時：ほかの端末にも広げる（ほかから来たものは送り返さない）
-        if (!fromShared && (s.lockUntil > before || s.strength > beforeStr)) Shared.pushLater(ctx, s.lockUntil, s.strength, s.lockKey, s.cancelUntil)
+        if (!fromShared && (s.lockUntil > before || s.strength > beforeStr || (beforeLive && !s.liveOk))) Shared.pushLater(ctx, s.lockUntil, s.strength, s.lockKey, s.cancelUntil, s.liveOk)
         Api.notifyChanged()
         return null
     }
@@ -176,7 +181,7 @@ object Lock {
             while (locks.length() > 200) locks.remove(0)
             s.stats = st.put("locks", locks)
         }
-        s.lockUntil = 0; s.lockStart = 0; s.lockSnap = null; s.lockKey = ""; s.cancelUntil = 0
+        s.lockUntil = 0; s.lockStart = 0; s.lockSnap = null; s.lockKey = ""; s.cancelUntil = 0; s.liveOk = false
         // 籠城中に変えた予定は、終わってから効く
         s.pendingPlans?.let { pp ->
             s.pendingPlans = null
@@ -218,7 +223,8 @@ object Lock {
             val str = p.optInt("str", 1)
             val key = "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.MONTH) + 1}-${cal.get(Calendar.DAY_OF_MONTH)}|${p.optString("from")}|${p.optString("to")}"
             if (key in s.cancelledKeys) continue                    // 始まりに取り消した予定は、もう始めない
-            if (isLocked(s) && s.lockUntil >= end.timeInMillis - 60_000 && s.strength >= str) continue
+            val pLive = p.optBoolean("live", false)
+            if (isLocked(s) && s.lockUntil >= end.timeInMillis - 60_000 && s.strength >= str && (pLive || !s.liveOk)) continue
             // 始める前に設定が新しいか確かめる（スリープ中にほかの端末で消した予定で閉じ込めないように）。
             // 最大30秒待つ。つながらなければそのまま始める
             val t = System.currentTimeMillis()
@@ -229,7 +235,7 @@ object Lock {
                 return
             }
             planWait = 0L
-            start(ctx, ((end.timeInMillis - now(s)) / 60_000 + 1).toInt(), str, key, now(s) + CANCEL_MIN * 60_000L)
+            start(ctx, ((end.timeInMillis - now(s)) / 60_000 + 1).toInt(), str, key, now(s) + CANCEL_MIN * 60_000L, live = pLive)
             return
         }
         planWait = 0L                        // 始める予定がない（消されていた等）
