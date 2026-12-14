@@ -430,23 +430,45 @@ async function startLock(minutes, strength, meta) {
 }
 
 // ---- 予定（決めた曜日と時間に、自動で籠城）----
-async function checkPlans() {
-  const s = await getState();
+function duePlan(s) {                       // 今始まるべき予定（なければ null）
   const d = new Date(nowOf(s));
   const day = (d.getDay() + 6) % 7;          // 月=0
   const nowMin = d.getHours() * 60 + d.getMinutes();
+  const toMin = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0); };
   for (const p of validPlans(s.plans)) {          // 決まりを守る予定だけ使う
     if (!p.dv || !p.dv[DEVS.indexOf(DEV)] || !p.days || !p.days[day]) continue;
-    const toMin = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + (m || 0); };
     const a = toMin(p.from), b = toMin(p.to);
     if (!(b > a) || nowMin < a || nowMin >= b) continue;
     const endAt = new Date(d); endAt.setHours(Math.floor(b / 60), b % 60, 0, 0);
     const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}|${p.from}|${p.to}`;
     if ((s.cancelledKeys || []).includes(key)) continue;              // 始まりに取り消した予定は、もう始めない
     if (isLocked(s) && s.lockUntil >= endAt.getTime() - 60e3 && s.strength >= p.str) continue;
-    await startLock(Math.ceil((endAt.getTime() - nowOf(s)) / 60e3), p.str, { key, cancelUntil: nowOf(s) + CANCEL_MIN * 60e3 });
-    return;
+    return { p, key, endAt: endAt.getTime() };
   }
+  return null;
+}
+
+// 予定で籠城を始める前に、設定が新しいか確かめる。
+// スリープしていた端末が、ほかの端末で消した予定で閉じ込めないように（最大20秒待つ。つながらなければそのまま始める）
+async function freshBeforePlan() {
+  const s = await getState();
+  if (!s.sync.token || !duePlan(s)) return;
+  if (s.sync.ok === true && Date.now() - (s.sync.lastPull || 0) < 5 * 60e3) return;
+  const before = s.sync.lastPull || 0;
+  await ensureBrain();
+  brainEvent({ type: 'syncNow', force: true });
+  for (let i = 0; i < 40; i++) {
+    await sleep(500);
+    if (((await getState()).sync.lastPull || 0) > before) return;
+    if (i === 6) brainEvent({ type: 'syncNow', force: true });   // 頭脳の起動待ちだったときのため、もう一度
+  }
+}
+
+async function checkPlans() {
+  const s = await getState();
+  const due = duePlan(s);
+  if (!due) return;
+  await startLock(Math.ceil((due.endAt - nowOf(s)) / 60e3), due.p.str, { key: due.key, cancelUntil: nowOf(s) + CANCEL_MIN * 60e3 });
 }
 
 // ---- 設定（GitHub への同期は頭脳が受け持つ）----
@@ -836,6 +858,7 @@ chrome.alarms.onAlarm.addListener(async a => {
   await ensureBrain();
   await serial(() => evaluate());
   if (a.name === 'tick') {
+    await freshBeforePlan();                    // 外で待つ（待つ間も設定の受け取りは止めない）
     await serial(() => checkPlans());
     brainEvent({ type: 'tick' });                  // 同期などは頭脳が決める
     selfUpdate();
@@ -845,7 +868,7 @@ chrome.alarms.onAlarm.addListener(async a => {
 function boot() {
   ensureBrain();
   chrome.alarms.create('tick', { periodInMinutes: 1 });
-  evaluate().then(checkPlans).then(selfUpdate);
+  serial(() => evaluate()).then(freshBeforePlan).then(() => serial(() => checkPlans())).then(selfUpdate);
 }
 ensureBrain();
 chrome.runtime.onStartup.addListener(boot);

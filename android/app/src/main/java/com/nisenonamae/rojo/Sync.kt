@@ -54,7 +54,10 @@ object Sync {
     fun later(ctx: Context) {
         val app = ctx.applicationContext
         again = true
-        exec.execute { if (again) { again = false; now(app) } }
+        exec.execute {
+            if (again) { again = false; now(app) }
+            if (Lock.planWait != 0L) Lock.tickAsync(app)     // 予定が同期を待っていたら、もう一度見る
+        }
     }
 
     @Synchronized

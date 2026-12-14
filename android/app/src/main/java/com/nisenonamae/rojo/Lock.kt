@@ -199,6 +199,9 @@ object Lock {
         s.reward = JSONObject().put("bal", bal).put("on", bal > 0 && !isLocked(s)).put("at", System.currentTimeMillis())
     }
 
+    /** 予定の前の同期を待ち始めた時刻（0 = 待っていない） */
+    @Volatile var planWait = 0L
+
     /** 予定（決めた曜日と時間に、自動で籠城） */
     private fun checkPlans(ctx: Context, s: Store) {
         val cal = Calendar.getInstance().apply { timeInMillis = now(s) }
@@ -216,9 +219,20 @@ object Lock {
             val key = "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.MONTH) + 1}-${cal.get(Calendar.DAY_OF_MONTH)}|${p.optString("from")}|${p.optString("to")}"
             if (key in s.cancelledKeys) continue                    // 始まりに取り消した予定は、もう始めない
             if (isLocked(s) && s.lockUntil >= end.timeInMillis - 60_000 && s.strength >= str) continue
+            // 始める前に設定が新しいか確かめる（スリープ中にほかの端末で消した予定で閉じ込めないように）。
+            // 最大30秒待つ。つながらなければそのまま始める
+            val t = System.currentTimeMillis()
+            val stale = s.token.isNotEmpty() && (s.syncOk != 1 || t - s.lastPull > 5 * 60_000)
+            if (stale && !(planWait != 0L && t - planWait > 30_000)) {
+                if (planWait == 0L) planWait = t
+                Sync.later(ctx)              // 同期が終わったら、もう一度ここへ来る
+                return
+            }
+            planWait = 0L
             start(ctx, ((end.timeInMillis - now(s)) / 60_000 + 1).toInt(), str, key, now(s) + CANCEL_MIN * 60_000L)
             return
         }
+        planWait = 0L                        // 始める予定がない（消されていた等）
     }
 
     /** 定期的に呼ぶ：終了の判定・予定・止め直し・同期 */
