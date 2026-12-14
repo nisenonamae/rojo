@@ -73,7 +73,9 @@ async function check(x) {
 async function checkAll(force) {
   const list = (st && st.live) || [];
   await Promise.all(list.filter(x => force || !liveStat[x.id] || Date.now() - liveStat[x.id].at > 55e3).map(check));
+  noteStarts();
   if (tab === 4 && !watching) renderLive();
+  if (watching) renderOthers();
 }
 
 // ---- 一覧 ----
@@ -157,13 +159,73 @@ async function openWatch(x) {
   const box = $('#s4');
   const yc = x.p === 'youtube' ? chatUrl(x) : '';
   // 見る画面は「配信」と「チャット」だけ。閉じるボタンはチャットの右上に小さく（映像には何も重ねない）
+  // 右の列（縦長なら下）：上に小さなボタン（ほかの配信者・全画面・閉じる）、ほかの配信者の列、チャット
   box.innerHTML = `<div class="wt" id="wt">
     <div class="wp"><iframe src="${esc(playerUrl(x))}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
-    <div class="wc"><button class="wback" id="wback" aria-label="戻る">${ic('x', 18)}</button>${x.p === 'twitch' ? `<div class="chat" id="chat"></div><button class="cdown" id="cdown" aria-label="新しいコメントへ">${ic('arrow-left', 18)}</button>` : yc ? `<iframe src="${esc(yc)}"></iframe>` : ''}</div>
+    <div class="wc">
+      <div class="wtool">
+        <button class="ib ${othersOn ? 'on' : ''}" id="wothers" aria-label="ほかの配信者">${ic('users', 18)}<span class="wnew" id="wnew"></span></button>
+        <button class="ib" id="wfull" aria-label="全画面">${ic(isFull() ? 'arrows-minimize' : 'arrows-maximize', 18)}</button>
+        <button class="ib" id="wback" aria-label="戻る">${ic('x', 18)}</button>
+      </div>
+      <div class="others" id="others" style="display:${othersOn ? '' : 'none'}"></div>
+      <div class="wchat">${x.p === 'twitch' ? `<div class="chat" id="chat"></div><button class="cdown" id="cdown" aria-label="新しいコメントへ">${ic('arrow-left', 18)}</button>` : yc ? `<iframe src="${esc(yc)}"></iframe>` : ''}</div>
+    </div>
   </div>`;
   window.scrollTo(0, 0);
   $('#wback').onclick = closeWatch;
+  $('#wfull').onclick = toggleFull;
+  $('#wothers').onclick = () => {
+    othersOn = !othersOn;
+    try { localStorage.setItem('rojo-others', othersOn ? '1' : '0'); } catch (e) {}
+    $('#others').style.display = othersOn ? '' : 'none';
+    $('#wothers').classList.toggle('on', othersOn);
+    renderOthers();
+  };
+  renderOthers();
   if (x.p === 'twitch') startChat(x.ch);
+}
+
+// ---- 全画面：映像とチャットだけを画面いっぱいに（Chrome のタブやアドレスの帯を消す）----
+const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+function toggleFull() {
+  try {
+    if (isFull()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen).call(el); }
+  } catch (e) {}
+}
+document.addEventListener('fullscreenchange', () => { const b = $('#wfull'); if (b) b.innerHTML = ic(isFull() ? 'arrows-minimize' : 'arrows-maximize', 18); });
+
+// ---- 見ている間も、ほかの配信者の今を並べる（1分ごと。新しく始まった人には金の印）----
+let othersOn = true, seenOn = null;
+const fresh = {};                         // id → 始まったのに気づいた時刻
+try { othersOn = localStorage.getItem('rojo-others') !== '0'; } catch (e) {}
+function noteStarts() {
+  const on = new Set((st.live || []).filter(x => liveStat[x.id] && liveStat[x.id].on).map(x => x.id));
+  if (seenOn) for (const id of on) if (!seenOn.has(id)) fresh[id] = Date.now();
+  for (const id of Object.keys(fresh)) if (!on.has(id) || Date.now() - fresh[id] > 10 * 60e3) delete fresh[id];
+  seenOn = on;
+}
+function renderOthers() {
+  if (!watching) return;
+  const box = $('#others');
+  const list = (st.live || []).filter(x => x.id !== watching.id && canWatch(x) && liveStat[x.id] && liveStat[x.id].on);
+  const nb = $('#wnew');
+  if (nb) nb.style.display = list.some(x => fresh[x.id]) ? '' : 'none';
+  if (!box || !othersOn) return;
+  box.innerHTML = list.length ? list.map(x => {
+    const s = liveStat[x.id]; const pf = PF[x.p] || PF.twitch;
+    return `<button class="oc ${fresh[x.id] ? 'new' : ''}" data-o="${esc(x.id)}">
+      <span class="ot" style="${s.thumb ? `background-image:url('${esc(s.thumb)}')` : ''}"><span class="old"></span></span>
+      <span class="onm"><span style="color:${pf.col}">${ic(pf.ic, 12)}</span>${esc(x.name)}</span><span class="otl">${esc(s.title || '')}</span></button>`;
+  }).join('') : `<span class="onone">${ic('moon', 16)}</span>`;
+  box.querySelectorAll('[data-o]').forEach(b => b.onclick = () => {
+    const x = st.live.find(y => y.id === b.dataset.o);
+    if (!x) return;
+    delete fresh[x.id];
+    stopChat();
+    openWatch(x);
+  });
 }
 function closeWatch() {
   stopChat();
@@ -281,4 +343,4 @@ function liveGuard() {
 }
 
 clearInterval(liveTimer);
-liveTimer = setInterval(() => { if (tab === 4 && !watching) checkAll(); }, 60e3);
+liveTimer = setInterval(() => { if (tab === 4 || watching) checkAll(); }, 60e3);   // 見ている間も、ほかの配信者を調べ続ける
