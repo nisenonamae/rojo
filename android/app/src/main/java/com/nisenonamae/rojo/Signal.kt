@@ -36,7 +36,11 @@ object Signal {
         if (j.optString("event") != "message") return
         when (j.optString("message").trim()) {
             "apk" -> Updater.maybe(ctx, 0)
-            "sync", "lock" -> Sync.later(ctx)
+            "sync" -> Sync.later(ctx)
+            "lock" -> {                      // GitHub の返事が遅れても取りこぼさないよう、少しあけてもう2回
+                Sync.later(ctx)
+                Thread { listOf(8_000L, 17_000L).forEach { Thread.sleep(it); Sync.later(ctx) } }.start()
+            }
             "ui" -> uiStamp = System.currentTimeMillis()
             "all" -> { uiStamp = System.currentTimeMillis(); Sync.later(ctx); Updater.maybe(ctx, 0) }
         }

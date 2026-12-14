@@ -164,6 +164,7 @@ function listen() {
 }
 async function onSignal(msg) {
   if (msg === 'sync' || msg === 'lock' || msg === 'all') syncNow(true);
+  if (msg === 'lock') [8000, 25000].forEach(t => setTimeout(() => syncNow(true), t));   // GitHub の返事が遅れても取りこぼさないよう、もう2回
   if (msg === 'ui' || msg === 'all') {
     await core({ type: 'b:reloadScreens' });
     parent.postMessage({ rojo: 'b-reload' }, '*');                     // 頭脳も新しくする
