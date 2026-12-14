@@ -9,8 +9,7 @@ const PF = {
   kick: { ic: 'brand-kick', col: '#53fc18' }
 };
 const liveStat = {};          // id → { on, title, thumb, vid, at }
-let watching = null, chatOn = true, wide = false, listScroll = 0, liveTimer = null, adding = false;
-try { chatOn = localStorage.getItem('rojo-chat') !== '0'; wide = localStorage.getItem('rojo-wide') === '1'; } catch (e) {}
+let watching = null, listScroll = 0, liveTimer = null, adding = false;
 
 const lid = () => Math.random().toString(36).slice(2, 9);
 const txt = u => fetch(u, { cache: 'no-store' }).then(r => r.text());
@@ -145,7 +144,6 @@ function playerUrl(x) {
 }
 function chatUrl(x) {
   const s = liveStat[x.id] || {};
-  if (x.p === 'twitch') return `https://www.twitch.tv/embed/${x.ch}/chat?parent=${LIVE_PARENT}&darkpopout`;
   if (x.p === 'youtube' && s.vid) return `https://www.youtube.com/live_chat?v=${s.vid}&embed_domain=${LIVE_PARENT}&dark_theme=1`;
   return '';
 }
@@ -156,35 +154,121 @@ async function openWatch(x) {
   watching = x;
   document.body.classList.add('watching');
   const box = $('#s4');
-  const pf = PF[x.p] || PF.twitch;
-  const s = liveStat[x.id] || {};
-  const cu = chatUrl(x);
-  box.innerHTML = `<div class="wt ${wide ? 'wide' : ''} ${chatOn && cu ? 'chat' : ''}" id="wt">
-    <div class="wbar2">
-      <button class="ib" id="wback" aria-label="戻る">${ic('arrow-left', 22)}</button>
-      <span class="pi" style="color:${pf.col}">${ic(pf.ic, 16)}</span>
-      <span class="wn">${esc(x.name)}</span><span class="wtt">${esc(s.title || '')}</span>
-      ${cu ? `<button class="ib ${chatOn ? 'on' : ''}" id="wchat" aria-label="チャット">${ic(chatOn ? 'message-circle' : 'message-circle-off', 20)}</button>` : ''}
-      <button class="ib" id="wwide" aria-label="大きく">${ic(wide ? 'arrows-minimize' : 'arrows-maximize', 20)}</button>
-    </div>
-    <button class="wexit" id="wexit" aria-label="小さく">${ic('arrows-minimize', 20)}</button>
-    <div class="wmain">
-      <div class="wp"><iframe src="${esc(playerUrl(x))}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
-      ${cu ? `<div class="wc"><iframe src="${esc(cu)}"></iframe></div>` : ''}
-    </div>
+  const yc = x.p === 'youtube' ? chatUrl(x) : '';
+  // 見る画面は「配信」と「チャット」だけ。戻るボタンは映像の左上に小さく
+  box.innerHTML = `<div class="wt" id="wt">
+    <div class="wp"><iframe src="${esc(playerUrl(x))}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+      <button class="wback" id="wback" aria-label="戻る">${ic('arrow-left', 20)}</button></div>
+    <div class="wc">${x.p === 'twitch' ? `<div class="chat" id="chat"></div><button class="cdown" id="cdown" aria-label="新しいコメントへ">${ic('arrow-left', 18)}</button>` : yc ? `<iframe src="${esc(yc)}"></iframe>` : ''}</div>
   </div>`;
   window.scrollTo(0, 0);
   $('#wback').onclick = closeWatch;
-  const wc = $('#wchat');
-  if (wc) wc.onclick = () => { chatOn = !chatOn; try { localStorage.setItem('rojo-chat', chatOn ? '1' : '0'); } catch (e) {} $('#wt').classList.toggle('chat', chatOn); wc.innerHTML = ic(chatOn ? 'message-circle' : 'message-circle-off', 20); wc.classList.toggle('on', chatOn); };
-  $('#wexit').onclick = () => $('#wwide').onclick();
-  $('#wwide').onclick = () => { wide = !wide; try { localStorage.setItem('rojo-wide', wide ? '1' : '0'); } catch (e) {} $('#wt').classList.toggle('wide', wide); $('#wwide').innerHTML = ic(wide ? 'arrows-minimize' : 'arrows-maximize', 20); };
+  if (x.p === 'twitch') startChat(x.ch);
 }
 function closeWatch() {
+  stopChat();
   watching = null;
   document.body.classList.remove('watching');
   renderLive();
   window.scrollTo(0, listScroll);
+}
+
+// ---- Twitch のチャット（自前）----
+// Twitch の埋め込みチャットは、ログインの案内や広告・表示崩れが多いので使わない。
+// Twitch のチャットの通信（IRC）にログインなしでつなぎ、コメントだけを受け取って並べる（読むだけ）
+let chatWs = null, chatCh = '', chatRetry = 0, chatTimer = null, stick = true;
+const CHAT_MAX = 200;
+function startChat(ch) {
+  stopChat();
+  chatCh = ch; chatRetry = 0; stick = true;
+  const box = $('#chat');
+  box.onscroll = () => {
+    stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;     // 一番下を見ているときだけ自動で流す
+    $('#cdown').classList.toggle('show', !stick);
+  };
+  $('#cdown').onclick = () => { box.scrollTop = box.scrollHeight; };
+  connectChat();
+}
+function stopChat() {
+  clearTimeout(chatTimer);
+  chatCh = '';
+  if (chatWs) { chatWs.onclose = null; try { chatWs.close(); } catch (e) {} chatWs = null; }
+}
+function connectChat() {
+  if (!chatCh) return;
+  const ch = chatCh;
+  const ws = chatWs = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+  ws.onopen = () => {
+    ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+    ws.send('PASS SCHMOOPIIE');
+    ws.send('NICK justinfan' + Math.floor(10000 + Math.random() * 80000));
+    ws.send('JOIN #' + ch);
+  };
+  ws.onmessage = e => String(e.data).split('\r\n').forEach(line => line && onIrc(line, ws));
+  ws.onclose = () => {                       // 切れたらつなぎ直す（だんだん間をあける）
+    if (chatWs !== ws || !chatCh) return;
+    chatTimer = setTimeout(connectChat, Math.min(15000, 1000 * 2 ** chatRetry++));
+  };
+}
+function parseTags(raw) {
+  const t = {};
+  raw.split(';').forEach(kv => { const i = kv.indexOf('='); t[kv.slice(0, i)] = kv.slice(i + 1).replace(/\\s/g, ' ').replace(/\\:/g, ';').replace(/\\\\/g, '\\'); });
+  return t;
+}
+function onIrc(line, ws) {
+  if (line.startsWith('PING')) { ws.send('PONG' + line.slice(4)); return; }
+  let tags = {}, rest = line;
+  if (rest[0] === '@') { const sp = rest.indexOf(' '); tags = parseTags(rest.slice(1, sp)); rest = rest.slice(sp + 1); }
+  const m = rest.match(/^:(\S+) (\S+)(?: (\S+))?(?: :(.*))?$/);
+  if (!m) return;
+  const [, prefix, cmd, , text] = m;
+  if (cmd === '001' || cmd === 'JOIN') chatRetry = 0;
+  if (cmd === 'PRIVMSG') addMsg(tags, prefix.split('!')[0], text || '');
+  else if (cmd === 'CLEARMSG') document.querySelectorAll(`#chat [data-m="${CSS.escape(tags['target-msg-id'] || '')}"]`).forEach(n => n.remove());
+  else if (cmd === 'CLEARCHAT') {
+    const uid = tags['target-user-id'];
+    document.querySelectorAll(uid ? `#chat [data-u="${CSS.escape(uid)}"]` : '#chat > div').forEach(n => n.remove());
+  }
+}
+// 暗い背景で読めるように、暗すぎる名前の色を明るくする
+function nameColor(c) {
+  if (!/^#[0-9a-f]{6}$/i.test(c || '')) return '#b9a3e3';
+  let [r, g, b] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+  const l = (0.299 * r + 0.587 * g + 0.114 * b);
+  if (l < 110) { const k = 110 / Math.max(l, 1); [r, g, b] = [r, g, b].map(v => Math.min(255, Math.round(v * k + 40))); }
+  return `rgb(${r},${g},${b})`;
+}
+function msgHtml(text, emotes) {
+  // emotes の形：ID:始まり-終わり,始まり-終わり/ID:...（文字の位置は絵文字も1文字と数える）
+  const chars = [...text];
+  const marks = [];
+  (emotes || '').split('/').filter(Boolean).forEach(part => {
+    const [id, pos] = part.split(':');
+    (pos || '').split(',').forEach(r => { const [a, b] = r.split('-').map(Number); if (!isNaN(a)) marks.push([a, b, id]); });
+  });
+  marks.sort((p, q) => p[0] - q[0]);
+  let out = '', i = 0;
+  for (const [a, b, id] of marks) {
+    out += esc(chars.slice(i, a).join(''));
+    const name = chars.slice(a, b + 1).join('');
+    out += `<img class="em" alt="${esc(name)}" title="${esc(name)}" src="https://static-cdn.jtvnw.net/emoticons/v2/${encodeURIComponent(id)}/default/dark/1.0" srcset="https://static-cdn.jtvnw.net/emoticons/v2/${encodeURIComponent(id)}/default/dark/2.0 2x">`;
+    i = b + 1;
+  }
+  return out + esc(chars.slice(i).join(''));
+}
+function addMsg(tags, login, text) {
+  const box = $('#chat');
+  if (!box) return;
+  let me = false;
+  if (text.startsWith('\u0001ACTION ') && text.endsWith('\u0001')) { text = text.slice(8, -1); me = true; }
+  const d = document.createElement('div');
+  d.dataset.m = tags.id || '';
+  d.dataset.u = tags['user-id'] || '';
+  const col = nameColor(tags.color);
+  d.innerHTML = `<b style="color:${col}">${esc(tags['display-name'] || login)}</b> <span${me ? ` style="color:${col}"` : ''}>${msgHtml(text, tags.emotes)}</span>`;
+  box.append(d);
+  while (box.childElementCount > CHAT_MAX) box.firstElementChild.remove();
+  if (stick) box.scrollTop = box.scrollHeight;
 }
 
 // スマホの「戻る」：見ている画面を閉じる

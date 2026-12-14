@@ -213,6 +213,9 @@ async function applyRules(s) {
       : `^(https?://([^/]*\\.)?${reEsc(e)}([/?#:].*)?)$`;
     rules.push({ id: 200 + i, priority: 3, action: { type: 'redirect', redirect: { regexSubstitution: WAIT_PAGE + '#\\1' } }, condition: { regexFilter: pat, resourceTypes: ['main_frame'] } });
   });
+  // 配信の画面のチャット（自前）：Twitch のチャットの通信だけ通す（文字だけ）
+  if (liveAllowed(s).some(x => x.p === 'twitch'))
+    rules.push({ id: 11, priority: 6, action: { type: 'allow' }, condition: { requestDomains: ['irc-ws.chat.twitch.tv'], resourceTypes: ['websocket'], initiatorDomains: LIVE_HOME } });
   // 配信の画面：登録した配信者の再生画面だけ（その中の動画・チャットの通信ごと）通す
   liveAllowed(s).flatMap(x => livePatterns(x, s.liveVids)).slice(0, 60).forEach((re, i) => rules.push({ id: 500 + i, priority: 6, action: { type: 'allowAllRequests' },
     condition: { regexFilter: re, resourceTypes: ['sub_frame'], initiatorDomains: LIVE_HOME } }));
