@@ -156,6 +156,7 @@ object Lock {
         // 三台同時：ほかの端末にも広げる（ほかから来たものは送り返さない）
         if (!fromShared && (s.lockUntil > before || s.strength > beforeStr || (beforeLive && !s.liveOk))) Shared.pushLater(ctx, s.lockUntil, s.strength, s.lockKey, s.cancelUntil, s.liveOk)
         Api.notifyChanged()
+        Status.maybe(ctx)
         return null
     }
 
@@ -255,6 +256,7 @@ object Lock {
         if (s.pending || System.currentTimeMillis() - s.lastResuspend > RESUSPEND_EVERY) reconcile(ctx, s)
         // ふだんは3分ごと。失敗していたら毎回やり直す
         if (s.token.isNotEmpty() && (s.syncOk == 0 || System.currentTimeMillis() - s.lastPull > 3 * 60_000)) Sync.later(ctx)
+        Status.maybe(ctx)                    // 籠城が変わっていたら（または30分たったら）ほかの端末に知らせる
     }
 
     fun tickAsync(ctx: Context) = exec.execute { try { tick(ctx.applicationContext) } catch (_: Throwable) {} }

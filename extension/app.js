@@ -95,8 +95,52 @@ async function refresh(msg = { type: 'status' }) {
 }
 
 // ---- 共通 ----
+// ---- 3台の様子：ほかの端末の籠城（各端末が ntfy に知らせたものを読む）----
+const STATUS_URL = 'https://ntfy.sh/rojo-231d2d30e49a-st/json?poll=1&since=12h';
+let peers = {}, devOpen = false;
+async function pullPeers() {
+  try {
+    const t = await (await fetch(STATUS_URL, { cache: 'no-store' })).text();
+    const next = {};
+    t.split('\n').forEach(l => {
+      try { const m = JSON.parse(l); const o = JSON.parse(m.message); if (DEVS.includes(o.dev) && (!next[o.dev] || o.at > next[o.dev].at)) next[o.dev] = o; } catch (e) {}
+    });
+    peers = next;
+    if (st) renderTop();
+  } catch (e) {}
+}
+function devState(d) {
+  const now = Date.now() + skew;
+  if (d === st.device) return { locked: st.locked, until: st.lockUntil, start: st.lockStart, str: st.strength, awake: true, me: true };
+  const p = peers[d];
+  if (!p) return { locked: false, awake: false, unknown: true };
+  return { locked: p.until > now, until: p.until, start: p.start, str: p.str, awake: Date.now() - p.at < 70 * 60e3 };
+}
+const LOCK_COL = str => str === 2 ? '#e06a5a' : '#e0a83e';
+function devRing(x) {
+  const C = 2 * Math.PI * 17;
+  if (!x.locked) return `<circle cx="20" cy="20" r="17" fill="none" stroke="#3a4455" stroke-width="2" stroke-dasharray="3 3"/>`;
+  const now = Date.now() + skew;
+  const f = Math.max(0, Math.min(1, (x.until - now) / Math.max(60e3, x.until - (x.start || now))));
+  return `<circle cx="20" cy="20" r="17" fill="none" stroke="#1d2532" stroke-width="3"/>
+    <circle cx="20" cy="20" r="17" fill="none" stroke="${LOCK_COL(x.str)}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${C * f} ${C}" transform="rotate(-90 20 20)"/>`;
+}
+const leftFmt = ms => { const m = Math.max(0, Math.ceil(ms / 60e3)); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
 function renderTop() {
-  $('#devs').innerHTML = DEVS.map(d => `<span class="${d === st.device ? 'me' : ''}" style="display:inline-block;margin-right:8px">${ic(DEV_IC[d], 17)}</span>`).join('');
+  $('#devs').innerHTML = `<span class="dvs">${DEVS.map(d => {
+    const x = devState(d);
+    return `<span class="dvr ${x.awake ? '' : 'zz'}"><svg viewBox="0 0 40 40" width="34" height="34">${devRing(x)}</svg>
+      <span class="dvi" style="color:${x.locked ? (x.str === 2 ? '#f0a99f' : '#f3cf7a') : 'var(--dim)'}">${ic(DEV_IC[d], 16)}</span>
+      ${x.locked ? `<span class="dvl" style="color:${LOCK_COL(x.str)}">${ic('lock', 10)}</span>` : ''}${x.me ? '<span class="dvme"></span>' : ''}</span>`;
+  }).join('')}</span>
+  <div class="dvcard ${devOpen ? 'on' : ''}">${DEVS.map(d => {
+    const x = devState(d);
+    return `<div class="dvrow ${x.awake ? '' : 'zz'}">${ic(DEV_IC[d], 17)}
+      <span style="color:${x.locked ? LOCK_COL(x.str) : 'var(--mute)'}">${ic(x.locked ? 'lock' : 'door', 16)}</span>
+      ${x.awake ? '' : `<span style="color:var(--mute)">${ic('moon', 15)}</span>`}
+      <span class="dvt">${x.locked ? leftFmt(x.until - Date.now() - skew) : ''}</span></div>`;
+  }).join('')}</div>`;
+  $('#devs').onclick = () => { devOpen = !devOpen; renderTop(); };
   const c = $('#cloud');
   c.className = 'cl ' + (st.sync.ok ? 'ok' : st.sync.has && st.sync.ok === false ? 'ng' : '');
   c.innerHTML = ic(st.sync.has ? 'cloud' : 'cloud-off', 19);
@@ -534,3 +578,6 @@ try { start = +(localStorage.getItem('rojo-tab') || 0); } catch (e) {}
 go(params.get('b') === '1' ? 0 : start);
 refresh();
 setInterval(() => refresh(), 60000);
+pullPeers();
+setInterval(pullPeers, 30000);                 // ほかの端末の様子は30秒ごと
+setInterval(() => { if (st) renderTop(); }, 15000);   // 輪の減り

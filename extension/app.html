@@ -10,8 +10,20 @@
   html, body { margin: 0; background: var(--bg); color: var(--text); font-family: "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif; }
   body { display: flex; justify-content: center; }
   .app { width: 100%; max-width: 520px; min-height: 100vh; display: flex; flex-direction: column; padding: 14px 16px 0; }
-  .top { display: flex; align-items: center; gap: 10px; color: var(--mute); min-height: 28px; }
+  .top { display: flex; align-items: center; gap: 10px; color: var(--mute); min-height: 38px; }
   .top .me { color: var(--gold); }
+  #devs { position: relative; cursor: pointer; }
+  .dvs { display: flex; gap: 6px; }
+  .dvr { position: relative; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; }
+  .dvr svg { position: absolute; inset: 0; }
+  .dvr .dvi { position: relative; display: flex; }
+  .dvr .dvl { position: absolute; right: -2px; bottom: -2px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); display: flex; align-items: center; justify-content: center; }
+  .dvme { position: absolute; bottom: -5px; left: 50%; transform: translateX(-50%); width: 4px; height: 4px; border-radius: 50%; background: var(--gold); }
+  .zz { opacity: .35; }
+  .dvcard { display: none; position: absolute; left: 0; top: 40px; z-index: 20; background: var(--wall); border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; min-width: 170px; }
+  .dvcard.on { display: block; }
+  .dvrow { display: flex; align-items: center; gap: 8px; padding: 6px 0; color: var(--text); }
+  .dvrow .dvt { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--dim); font-size: 14px; }
   .top .sp { flex: 1; }
   .top .cl { cursor: pointer; }
   .top .cl.ok { color: #7fd3a6; } .top .cl.ng { color: var(--red); }

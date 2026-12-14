@@ -587,7 +587,7 @@ async function handleBrain(m) {
       return {
         device: DEV, now: nowOf(s), locked: isLocked(s), hasToken: !!s.sync.token,
         settings: pickSettings(s),
-        lock: { until: s.lockUntil, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil, live: !!s.liveOk },
+        lock: { until: s.lockUntil, start: s.lockStart || 0, strength: s.strength, key: s.lockKey, cancelUntil: s.cancelUntil, live: !!s.liveOk },
         cancelledKeys: s.cancelledKeys || [],
         sync: { ok: s.sync.ok, lastPull: s.sync.lastPull || 0 },
         appsPull: s.appsPull || 0, phoneAppsCount: (s.phoneApps || []).length

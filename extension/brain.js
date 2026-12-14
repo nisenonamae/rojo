@@ -66,6 +66,7 @@ async function syncOnce(force) {
     }
     await pullPhoneApps(force || st.phoneAppsCount === 0 || Date.now() - st.appsPull > 5 * 60e3);
     await pullShared();
+    report();                                                          // ほかの端末から籠城が届いたら、すぐ知らせる
     lastOk = Date.now(); failed = false;
     await core({ type: 'b:setLocal', sync: { ok: true, err: '' } });
   } catch (e) {
@@ -118,9 +119,25 @@ async function pullShared() {
   if (r.until) await core({ type: 'b:startShared', until: r.until, strength: r.strength, key: r.key, cancelUntil: r.cancelUntil, live: r.live === true });
 }
 
+// ---- 3台の様子：この端末の籠城の状態を、ほかの端末に知らせる ----
+// 籠城が変わったときと、30分ごと（起きていることの知らせ）。GitHub ではなく合図と同じ通り道（ntfy）
+const STATUS = SIGNAL + '-st';
+let lastSt = '', lastStAt = 0;
+async function report(force) {
+  const st = await core({ type: 'b:get' });
+  if (!st || !st.device) return;
+  const L = st.lock || {};
+  const o = { dev: st.device, locked: !!st.locked, until: st.locked ? L.until : 0, start: st.locked ? L.start : 0, str: L.strength || 1, live: !!L.live, at: Date.now() };
+  const key = [o.locked, o.until, o.str].join('|');
+  if (!force && key === lastSt && Date.now() - lastStAt < 30 * 60e3) return;
+  lastSt = key; lastStAt = Date.now();
+  fetch(STATUS, { method: 'POST', body: JSON.stringify(o) }).catch(() => { lastSt = ''; });
+}
+
 // ---- 本体からの知らせ ----
 let pushTimer = null;
 async function onEvent(ev) {
+  if (ev.type === 'tick' || ev.type === 'lockStarted' || ev.type === 'lockCancelled') setTimeout(() => report(), 1500);
   const st = await core({ type: 'b:get' });
   if (!st || !st.hasToken) return;
   switch (ev.type) {
@@ -176,4 +193,5 @@ async function onSignal(msg) {
 
 listen();
 parent.postMessage({ rojo: 'b-ready' }, '*');
+setTimeout(() => report(true), 3000);
 setTimeout(() => syncNow(true), 1500);
