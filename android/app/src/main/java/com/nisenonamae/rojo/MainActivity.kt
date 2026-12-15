@@ -3,6 +3,7 @@ package com.nisenonamae.rojo
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -40,6 +41,8 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private var full: View? = null
     private var fullCb: WebChromeClient.CustomViewCallback? = null
+    @Volatile private var watching = false          // 配信・YouTube を見ている画面か（離れたら小窓にする）
+    private var pipEndedAt = 0L
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         Lock.exec.execute { Revive.ensureGuard(this); Lock.reconcile(this, Store(this)); js("window.refresh && refresh()") }
@@ -146,6 +149,27 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 見ている画面で離れたら小窓（ピクチャー・イン・ピクチャー）に。映像だけを出す */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!watching || full != null || Build.VERSION.SDK_INT < 26) return
+        try {
+            enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build())
+        } catch (e: Exception) {}
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, cfg: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(inPip, cfg)
+        if (!inPip) pipEndedAt = System.currentTimeMillis()
+        js("window.pipMode && pipMode(${inPip})")
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 小窓を×で閉じた：音だけ残らないよう止める
+        if (System.currentTimeMillis() - pipEndedAt < 1500) js("window.pipClosed && pipClosed()")
+    }
+
     override fun onDestroy() {
         Api.onChange = null
         Shizuku.removeRequestPermissionResultListener(permListener)
@@ -157,11 +181,15 @@ class MainActivity : Activity() {
 
     inner class Bridge {
         /** 画面からの頼みを裏で処理して、終わったら __rojo(id, 結果) で返す */
+        /** 見ている画面を開いた／閉じた（離れたときに小窓にするかどうか） */
+        @JavascriptInterface
+        fun setWatching(on: Boolean) { watching = on }
+
         @JavascriptInterface
         fun callAsync(id: Int, json: String) {
             val m = try { JSONObject(json) } catch (e: Exception) { JSONObject() }
             if (m.optString("type") == "peek") {         // 配信中かを調べる：ほかの頼みを待たせないよう別の列で
-                Live.exec.execute { js("window.__rojo && window.__rojo($id, ${Live.peek(m.optString("url"))})") }
+                Live.exec.execute { js("window.__rojo && window.__rojo($id, ${Live.peek(m.optString("url"), if (m.has("body")) m.optString("body") else null)})") }
                 return
             }
             Lock.exec.execute {

@@ -149,9 +149,9 @@ function renderTop() {
 }
 $('#cloud').onclick = () => { go(3); if (st && st.sync.has) refresh({ type: 'syncNow' }); };
 
-const TABS = ['player-play', 'list-details', 'calendar', 'chart-bar', 'broadcast'];
-const TAB_ORDER = [0, 1, 2, 4, 3];           // 並び：セッション・ブロックリスト・スケジュール・配信・記録
-const TAB_NAMES = ['セッション', 'ブロックリスト', 'スケジュール', '記録', '配信'];
+const TABS = ['player-play', 'list-details', 'calendar', 'chart-bar', 'broadcast', 'brand-youtube'];
+const TAB_ORDER = [0, 1, 2, 4, 5, 3];        // 並び：セッション・ブロックリスト・スケジュール・配信・YouTube・記録
+const TAB_NAMES = ['セッション', 'ブロックリスト', 'スケジュール', '記録', '配信', 'YouTube'];
 $('#bn').innerHTML = TAB_ORDER.map(i => `<button data-i="${i}" aria-label="${TAB_NAMES[i]}">${ic(TABS[i], 22)}<span class="bnl">${TAB_NAMES[i]}</span></button>`).join('');
 document.querySelectorAll('#bn button').forEach(b => b.onclick = () => go(+b.dataset.i));
 function go(i) {
@@ -160,6 +160,7 @@ function go(i) {
   document.querySelectorAll('#bn button').forEach(b => b.classList.toggle('on', i === +b.dataset.i));
   try { localStorage.setItem('rojo-tab', i); } catch (e) {}
   if (i === 4 && typeof checkAll === 'function' && st) { renderLive(); checkAll(); }
+  if (i === 5 && typeof ytShow === 'function' && st) ytShow();
 }
 
 let first = true;
@@ -174,6 +175,7 @@ function render() {
   renderPlans();
   renderRecord();
   if (typeof liveGuard === 'function') liveGuard();
+  if (typeof ytGuard === 'function') ytGuard();
 }
 
 // ---- 輪 ----

@@ -46,6 +46,6 @@ window.addEventListener('focus', ping);
 // 開くたびに画面のファイルを取り直す（GitHub Pages の古い控えを使わない）
 const base = REMOTE.replace(/[^/]+$/, '');
 Promise.race([
-  Promise.all(['app.html', 'app.js', 'lists.js', 'icons.js', 'rules.js', 'live.js'].map(f => fetch(base + f, { cache: 'reload' }).catch(() => {}))),
+  Promise.all(['app.html', 'app.js', 'lists.js', 'icons.js', 'rules.js', 'live.js', 'yt.js'].map(f => fetch(base + f, { cache: 'reload' }).catch(() => {}))),
   new Promise(r => setTimeout(r, 1500))
 ]).then(() => { ui.src = REMOTE + '?' + q.toString(); });

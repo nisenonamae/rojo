@@ -172,6 +172,16 @@ object Api {
             }
             "cancelLock" -> Lock.cancel(ctx)
             "setSets" -> { val o = s.settings; o.put("sets", m.optJSONArray("sets") ?: JSONArray()); changed(ctx, s, o) }
+            "setYt" -> {                         // YouTube の画面の状態（決まりには関わらないので籠城中も変えられる）
+                val y = m.optJSONObject("yt") ?: JSONObject()
+                fun arr(k: String, n: Int) = JSONArray().also { out -> val a = y.optJSONArray(k) ?: JSONArray(); for (i in 0 until minOf(a.length(), n)) a.optJSONObject(i)?.let { out.put(it) } }
+                val pos = JSONObject(); val p = y.optJSONObject("pos") ?: JSONObject()
+                p.keys().asSequence().filter { Regex("^[\\w-]{11}$").matches(it) }
+                    .sortedByDescending { p.optJSONArray(it)?.optLong(2) ?: 0 }.take(400).forEach { pos.put(it, p.optJSONArray(it)) }
+                val clean = JSONObject().put("ch", arr("ch", 300)).put("later", arr("later", 200)).put("pl", arr("pl", 100))
+                    .put("rate", y.optJSONObject("rate") ?: JSONObject()).put("pos", pos)
+                val o = s.settings; o.put("yt", clean); changed(ctx, s, o)
+            }
             "setLive" -> {                       // 配信者の一覧（籠城中に足した人・OKにした人は、籠城が終わるまで見られない）
                 val src = m.optJSONArray("live") ?: JSONArray(); val out = JSONArray()
                 for (i in 0 until minOf(src.length(), 60)) {
@@ -269,6 +279,7 @@ object Api {
             .put("exceptions", o.optJSONArray("exceptions") ?: JSONArray())
             .put("sets", o.optJSONArray("sets") ?: JSONArray()).put("plans", o.optJSONArray("plans") ?: JSONArray())
             .put("live", o.optJSONArray("live") ?: JSONArray())
+            .put("yt", o.optJSONObject("yt") ?: JSONObject().put("ch", JSONArray()).put("later", JSONArray()).put("pl", JSONArray()).put("rate", JSONObject()).put("pos", JSONObject()))
             .put("liveOk", if (c.locked) Sessions.active(s).all { it.optBoolean("live") } else true)
             .put("liveNow", Live.allowed(s, c.locked))
             .put("parked", JSONArray())

@@ -5,6 +5,7 @@
 // ・片方にしかない項目は、消さずに残す
 const MERGE_DEVS = ['mac', 'cb', 'phone'];
 
+const YT_KEYS = ['ch', 'later', 'pl', 'rate', 'pos'];
 function flatSettings(set) {
   const m = {};
   for (const sh of set.shelves || []) {
@@ -18,6 +19,7 @@ function flatSettings(set) {
   m.plans = JSON.stringify(set.plans || []);
   if (set.live && set.live.length) m.live = JSON.stringify(set.live);      // 配信者（空なら項目を作らない：古い版と同じに見えるように）
   for (const l of set.blocklists || []) if (l && l.id) m[`bl:${l.id}`] = JSON.stringify(l);   // ブロックリストは1つずつ（2台で別々のものを変えても両方残る）
+  if (set.yt) for (const k of YT_KEYS) m['yt:' + k] = JSON.stringify(set.yt[k] || (k === 'rate' || k === 'pos' ? {} : []));   // YouTube の画面（どこまで見たかは、合わせるときに動画ごとに新しいほう）
   return m;
 }
 
@@ -29,6 +31,17 @@ function stampChanges(oldSet, newSet, now) {
   return st;
 }
 
+function mergeYt(pick, fl, fr) {
+  const y = {};
+  for (const k of YT_KEYS) y[k] = JSON.parse(pick['yt:' + k] || (k === 'rate' || k === 'pos' ? '{}' : '[]'));
+  // どこまで見たか：2台で別々の動画を見ても両方残す（同じ動画なら新しいほう）
+  const a = JSON.parse(fl['yt:pos'] || '{}'), b = JSON.parse(fr['yt:pos'] || '{}');
+  const pos = { ...a };
+  for (const v in b) if (!pos[v] || (b[v][2] || 0) > (pos[v][2] || 0)) pos[v] = b[v];
+  const keep = Object.entries(pos).sort((p, q) => (q[1][2] || 0) - (p[1][2] || 0)).slice(0, 400);
+  y.pos = Object.fromEntries(keep);
+  return y;
+}
 function mergeSettings(L, R) {
   if (!R) return L;
   const fl = flatSettings(L), fr = flatSettings(R);
@@ -63,6 +76,7 @@ function mergeSettings(L, R) {
     plans: JSON.parse(pick.plans || '[]'),
     live: JSON.parse(pick.live || '[]'),
     blocklists: Object.keys(pick).filter(k => k.startsWith('bl:')).map(k => JSON.parse(pick[k])),
+    ...(YT_KEYS.some(k => ('yt:' + k) in pick) ? { yt: mergeYt(pick, fl, fr) } : {}),
     stamps,
     updatedAt: Math.max(L.updatedAt || 0, R.updatedAt || 0)
   };

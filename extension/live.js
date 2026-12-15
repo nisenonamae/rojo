@@ -153,9 +153,11 @@ function chatUrl(x) {
 async function openWatch(x) {
   const sv = liveStat[x.id] || {};
   if (x.p === 'youtube' && sv.vid) await send({ type: 'liveVid', id: x.id, vid: sv.vid });   // 籠城中でもこの配信だけ通るように
+  if (typeof ytNow !== 'undefined' && ytNow) ytClose(true);
   listScroll = window.scrollY;
   watching = x;
   document.body.classList.add('watching');
+  if (window.RojoA && RojoA.setWatching) RojoA.setWatching(true);      // スマホ：離れたら小窓に
   const box = $('#s4');
   const yc = x.p === 'youtube' ? chatUrl(x) : '';
   // 見る画面は「配信」と「チャット」だけ。閉じるボタンはチャットの右上に小さく（映像には何も重ねない）
@@ -277,7 +279,8 @@ if (POPOUT) {
 function closeWatch() {
   stopChat();
   watching = null;
-  document.body.classList.remove('watching');
+  document.body.classList.remove('watching', 'pip');
+  if (window.RojoA && RojoA.setWatching) RojoA.setWatching(false);
   renderLive();
   window.scrollTo(0, listScroll);
 }

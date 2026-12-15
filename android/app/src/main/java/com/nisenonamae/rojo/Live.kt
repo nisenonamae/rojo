@@ -33,12 +33,19 @@ object Live {
     }
 
     /** 配信サイトのページを読む（読むだけ） */
-    fun peek(url: String): JSONObject {
+    private val POST_OK = Regex("^https://www\\.youtube\\.com/youtubei/v1/(browse|next|search|player)(\\?|$)")
+    fun peek(url: String, body: String? = null): JSONObject {
         if (!HOSTS.containsMatchIn(url)) return JSONObject().put("error", "host")
+        if (body != null && !POST_OK.containsMatchIn(url)) return JSONObject().put("error", "post")   // 送れるのは YouTube の読み取りだけ
         return try {
             val c = URL(url).openConnection() as HttpURLConnection
             c.connectTimeout = 8_000; c.readTimeout = 12_000; c.useCaches = false
             c.setRequestProperty("Accept-Language", "ja")
+            if (body != null) {
+                c.requestMethod = "POST"; c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.take(20_000).toByteArray()) }
+            }
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36")
             val code = c.responseCode
             val t = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""

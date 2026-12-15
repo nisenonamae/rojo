@@ -54,6 +54,7 @@ const DEFAULTS = {
   lockSnap: null,
   sessions: [],      // この端末で動いているセッション
   blocklists: null,  // ブロックリスト（3台で共通）
+  yt: null,          // YouTube の画面（登録チャンネル・あとで見る・シリーズ・どこまで見たか。3台で共通）
   listUsed: {},      // ブロックリストを最後に使った時刻（並べる順）
   live: [],          // 配信者 [{id, p:'twitch'|'youtube'|'kick', ch, name, ok}]（ok＝籠城中も見てよい）
   liveOk: false,     // この籠城で配信を見てよいか
@@ -627,7 +628,7 @@ async function checkPlans() {
 
 // ---- 設定（GitHub への同期は頭脳が受け持つ）----
 const SYNC_KEYS = ['shelves', 'exceptions', 'sets', 'plans', 'live', 'blocklists', 'stamps', 'updatedAt'];
-const pickSettings = s => ({ shelves: s.shelves, exceptions: s.exceptions || [], sets: s.sets || [], plans: s.plans || [], live: s.live || [], blocklists: s.blocklists || [], stamps: s.stamps || {}, updatedAt: s.updatedAt || 0 });
+const pickSettings = s => ({ shelves: s.shelves, exceptions: s.exceptions || [], sets: s.sets || [], plans: s.plans || [], live: s.live || [], blocklists: s.blocklists || [], ...(s.yt ? { yt: s.yt } : {}), stamps: s.stamps || {}, updatedAt: s.updatedAt || 0 });
 
 async function gh(token, method, body, path) {
   const r = await fetch(`https://api.github.com/repos/${REPO}/contents/${path || SETTINGS_PATH}`, {
@@ -679,6 +680,25 @@ async function reloadScreens() {
   }
 }
 
+// YouTube の画面で使うもの（登録チャンネル・あとで見る・シリーズ・どこまで見たか）。決まり（閉じる・開ける）には関わらない
+function cleanYt(y) {
+  const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+  const arr = (a, n) => Array.isArray(a) ? a.slice(0, n) : [];
+  const id = v => /^[\w-]{1,64}$/.test(String(v || ''));
+  const pos = {};
+  if (y.pos && typeof y.pos === 'object') {
+    const e = Object.entries(y.pos).filter(([k, v]) => /^[\w-]{11}$/.test(k) && Array.isArray(v)).sort((a, b) => (b[1][2] || 0) - (a[1][2] || 0)).slice(0, 400);
+    // [見た秒, 長さ, いつ, 見終わった, 題名, チャンネル名, チャンネル id]（題名などは見かけの途中のものだけ：ほかの端末の「続きから」に出す）
+    for (const [k, v] of e) pos[k] = [Math.max(0, Number(v[0]) || 0), Math.max(0, Number(v[1]) || 0), Number(v[2]) || 0, v[3] ? 1 : 0, ...(v[3] ? [] : [str(v[4], 120), str(v[5], 60), str(v[6], 64)])];
+  }
+  return {
+    ch: arr(y.ch, 300).filter(c => c && id(c.id)).map(c => ({ id: str(c.id, 64), name: str(c.name, 80), av: str(c.av, 300) })),
+    later: arr(y.later, 200).filter(x => x && /^[\w-]{11}$/.test(String(x.v || ''))).map(x => ({ v: str(x.v, 11), t: str(x.t, 200), c: str(x.c, 64), cn: str(x.cn, 80), len: str(x.len, 12), at: Number(x.at) || 0 })),
+    pl: arr(y.pl, 100).filter(x => x && id(x.id)).map(x => ({ id: str(x.id, 64), t: str(x.t, 200), c: str(x.c, 64), cn: str(x.cn, 80), n: Number(x.n) || 0, at: Number(x.at) || 0 })),
+    rate: y.rate && typeof y.rate === 'object' ? Object.fromEntries(Object.entries(y.rate).filter(([k, v]) => id(k) && v >= 0.25 && v <= 3).slice(0, 300)) : {},
+    pos
+  };
+}
 const sanitizeSettings = o => ({
   shelves: Array.isArray(o.shelves) ? o.shelves : [],
   exceptions: Array.isArray(o.exceptions) ? o.exceptions : [],
@@ -686,6 +706,7 @@ const sanitizeSettings = o => ({
   plans: Array.isArray(o.plans) ? o.plans : [],
   live: Array.isArray(o.live) ? o.live : [],
   blocklists: Array.isArray(o.blocklists) && o.blocklists.length ? o.blocklists : undefined,
+  yt: o.yt && typeof o.yt === 'object' ? cleanYt(o.yt) : undefined,
   stamps: o.stamps && typeof o.stamps === 'object' ? o.stamps : {},
   updatedAt: Number(o.updatedAt) || 0
 });
@@ -819,6 +840,7 @@ function view(s) {
     sets: s.sets,
     plans: s.plans,
     live: s.live || [],
+    yt: s.yt || { ch: [], later: [], pl: [], rate: {}, pos: {} },
     liveOk: c.locked ? activeSessions(s).every(x => x.live) : true,
     liveNow: liveAllowed(s).map(x => x.id),          // 今この画面で見られる配信者
     parked: s.parked,
@@ -830,11 +852,14 @@ function view(s) {
 }
 
 // 配信中かどうかを調べるために、配信サイトのページを読む（読むだけ。開くわけではない。待たせないよう、ほかの頼みと並べない）
-async function peek(u) {
+async function peek(u, body) {
   u = String(u || '');
   if (!/^https:\/\/(www\.youtube\.com|kick\.com|live\.nicovideo\.jp|decapi\.me)\//.test(u)) return { error: 'host' };
+  if (body != null && !/^https:\/\/www\.youtube\.com\/youtubei\/v1\/(browse|next|search|player)(\?|$)/.test(u)) return { error: 'post' };   // 送れるのは YouTube の読み取りだけ
   try {
-    const r = await fetch(u, { credentials: 'omit', cache: 'no-store', headers: { 'Accept-Language': 'ja' } });
+    const r = await fetch(u, body != null
+      ? { method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'Accept-Language': 'ja' }, body: String(body).slice(0, 20000) }
+      : { credentials: 'omit', cache: 'no-store', headers: { 'Accept-Language': 'ja' } });
     const t = await r.text();
     return { status: r.status, url: r.url, text: t.slice(0, 1500000) };
   } catch (e) { return { error: String(e) }; }
@@ -843,7 +868,7 @@ async function peek(u) {
 // ---- 出撃ページとのやりとり ----
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (!m || m.type === 'state-changed' || m.to) return;
-  if (m.type === 'peek') { peek(m.url).then(reply); return true; }
+  if (m.type === 'peek') { peek(m.url, m.body).then(reply); return true; }
   if (String(m.type || '').startsWith('b:')) {             // 頭脳から（見えない窓からだけ受ける）
     if (!sender.url || !sender.url.startsWith(OFFSCREEN)) return;
     handleBrain(m).then(reply, e => reply({ error: String(e) }));
@@ -1019,6 +1044,9 @@ async function handle(m, sender, later) {
         }
         break;
       }
+      case 'setYt':                                  // YouTube の画面の状態（決まりには関わらないので籠城中も変えられる）
+        await changed({ yt: cleanYt(m.yt || {}) });
+        break;
       case 'setLive': {                              // 配信者の一覧（籠城中に足した人・OKにした人は、籠城が終わるまで見られない）
         const list = (Array.isArray(m.live) ? m.live : []).filter(x => x && x.id && chOk(x.p, x.ch)).slice(0, 60)
           .map(x => ({ id: String(x.id), p: x.p, ch: String(x.ch), name: String(x.name || x.ch).slice(0, 60), ok: !!x.ok, ...(x.h ? { h: String(x.h).slice(0, 60) } : {}) }));

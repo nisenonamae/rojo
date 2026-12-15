@@ -44,7 +44,7 @@ android {
 
 // 画面は PC の拡張機能と同じもの（extension/app.html）。オフライン用の控えとしてアプリにも入れる
 val copyUi by tasks.registering(Copy::class) {
-    from(rootProject.file("../extension")) { include("app.html", "app.js", "lists.js", "icons.js", "rules.js", "live.js") }
+    from(rootProject.file("../extension")) { include("app.html", "app.js", "lists.js", "icons.js", "rules.js", "live.js", "yt.js") }
     into(layout.buildDirectory.dir("uiAssets/app"))
 }
 android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("uiAssets"))

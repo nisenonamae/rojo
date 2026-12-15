@@ -9,6 +9,23 @@ import org.json.JSONObject
  */
 object Merge {
     private val DEVS = listOf("mac", "cb", "phone")
+    private val YT_KEYS = listOf("ch", "later", "pl", "rate", "pos")
+
+    /** YouTube：どこまで見たかは動画ごとに新しいほう（2台で別々の動画を見ても両方残す） */
+    private fun mergeYt(pick: Map<String, String>, fl: Map<String, String>, fr: Map<String, String>): JSONObject {
+        val y = JSONObject()
+        for (k in YT_KEYS) y.put(k, org.json.JSONTokener(pick["yt:$k"] ?: if (k == "rate" || k == "pos") "{}" else "[]").nextValue())
+        val a = JSONObject(fl["yt:pos"] ?: "{}"); val b = JSONObject(fr["yt:pos"] ?: "{}")
+        val all = HashMap<String, JSONArray>()
+        for (src in listOf(a, b)) for (v in src.keys()) {
+            val e = src.optJSONArray(v) ?: continue
+            val o = all[v]
+            if (o == null || e.optLong(2) > o.optLong(2)) all[v] = e
+        }
+        val pos = JSONObject()
+        for ((v, e) in all.entries.sortedByDescending { it.value.optLong(2) }.take(400)) pos.put(v, e)
+        return y.put("pos", pos)
+    }
 
     fun flat(set: JSONObject): Map<String, String> {
         val m = LinkedHashMap<String, String>()
@@ -30,6 +47,8 @@ object Merge {
         if (live != null && live.length() > 0) m["live"] = live.toString()     // 配信者（空なら項目を作らない）
         val bl = set.optJSONArray("blocklists")                                  // ブロックリストは1つずつ
         if (bl != null) for (i in 0 until bl.length()) { val l = bl.optJSONObject(i) ?: continue; if (l.optString("id").isNotEmpty()) m["bl:${l.optString("id")}"] = l.toString() }
+        val yt = set.optJSONObject("yt")                                         // YouTube の画面（PC の merge.js と同じ）
+        if (yt != null) for (k in YT_KEYS) m["yt:$k"] = (yt.opt(k) ?: if (k == "rate" || k == "pos") JSONObject() else JSONArray()).toString()
         return m
     }
 
@@ -80,6 +99,7 @@ object Merge {
             .put("exceptions", JSONArray(pick["exceptions"] ?: "[]")).put("sets", JSONArray(pick["sets"] ?: "[]"))
             .put("plans", JSONArray(pick["plans"] ?: "[]")).put("live", JSONArray(pick["live"] ?: "[]"))
             .put("blocklists", JSONArray(pick.keys.filter { it.startsWith("bl:") }.sorted().map { JSONObject(pick[it]!!) }))
+            .also { o -> if (YT_KEYS.any { "yt:$it" in pick }) o.put("yt", mergeYt(pick, fl, fr)) }
             .put("stamps", stamps)
             .put("updatedAt", maxOf(L.optLong("updatedAt"), R.optLong("updatedAt")))
     }

@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 object Sync {
     private const val API = "https://api.github.com/repos/nisenonamae/notion-daily/contents/rojo/settings.json"
     private const val APPS_API = "https://api.github.com/repos/nisenonamae/notion-daily/contents/rojo/phone-apps.json"
-    private val KEYS = listOf("shelves", "exceptions", "sets", "plans", "live", "blocklists", "stamps", "updatedAt")   // 全部書く（足りないと PC と書き合いになる）
+    private val KEYS = listOf("shelves", "exceptions", "sets", "plans", "live", "blocklists", "yt", "stamps", "updatedAt")   // 全部書く（足りないと PC と書き合いになる）
     // 書き合いの歯止め：10分に6回より多く書いたら、30分は書かずに合図もしない
     private val writes = ArrayDeque<Long>()
     private var quietUntil = 0L
