@@ -41,6 +41,15 @@ async function writeFile(path, data, sha, message) {
 
 // ---- 設定の同期：項目ごとに比べて、新しいほうを残す ----
 let syncing = false, again = false, lastOk = 0, failed = false;
+// 書き合いの歯止め：10分に6回より多く書いたら、30分は書かずに合図もしない（今日、スマホと PC が数百回書き合って ntfy が止まった）
+const writes = []; let quietUntil = 0;
+function mayWrite() {
+  const n = Date.now();
+  if (n < quietUntil) return false;
+  while (writes.length && n - writes[0] > 10 * 60e3) writes.shift();
+  if (writes.length >= 6) { quietUntil = n + 30 * 60e3; writes.length = 0; return false; }
+  writes.push(n); return true;
+}
 async function syncNow(force) {
   if (syncing) { again = true; return; }
   syncing = true;
@@ -58,7 +67,7 @@ async function syncOnce(force) {
     const cur = (await core({ type: 'b:get' })).settings;          // 取ってくる間に変わったかもしれないので、今のと比べる
     const merged = remote && remote.shelves ? mergeSettings(cur, remote) : cur;
     if (!sameSettings(merged, cur)) await core({ type: 'b:applySettings', settings: merged });
-    if (!remote || !remote.shelves || !sameSettings(merged, remote)) {
+    if ((!remote || !remote.shelves || !sameSettings(merged, remote)) && mayWrite()) {
       const code = await writeFile(SETTINGS_PATH, merged, sha, '籠城の設定');
       if (code === 409 || code === 422) again = true;                   // 同時にほかの端末が書いた：取り直してやり直す
       else if (code >= 300 || !code) throw new Error('GitHub ' + code);

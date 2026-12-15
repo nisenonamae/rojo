@@ -11,7 +11,17 @@ import java.util.concurrent.Executors
 object Sync {
     private const val API = "https://api.github.com/repos/nisenonamae/notion-daily/contents/rojo/settings.json"
     private const val APPS_API = "https://api.github.com/repos/nisenonamae/notion-daily/contents/rojo/phone-apps.json"
-    private val KEYS = listOf("shelves", "exceptions", "sets", "plans", "stamps", "updatedAt")
+    private val KEYS = listOf("shelves", "exceptions", "sets", "plans", "live", "blocklists", "stamps", "updatedAt")   // 全部書く（足りないと PC と書き合いになる）
+    // 書き合いの歯止め：10分に6回より多く書いたら、30分は書かずに合図もしない
+    private val writes = ArrayDeque<Long>()
+    private var quietUntil = 0L
+    private fun mayWrite(): Boolean {
+        val n = System.currentTimeMillis()
+        if (n < quietUntil) return false
+        while (writes.isNotEmpty() && n - writes.first() > 10 * 60_000L) writes.removeFirst()
+        if (writes.size >= 6) { quietUntil = n + 30 * 60_000L; writes.clear(); return false }
+        writes.addLast(n); return true
+    }
 
     private fun req(token: String, method: String, body: String? = null, url: String = API): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -93,6 +103,7 @@ object Sync {
                     }
                 }
                 val data = push ?: return finish(ctx, s, token)
+                if (!mayWrite()) return finish(ctx, s, token)
                 val content = Base64.encodeToString(data.toString(1).toByteArray(), Base64.NO_WRAP)
                 val body = JSONObject().put("message", "籠城の設定").put("content", content)
                 if (sha != null) body.put("sha", sha)

@@ -84,10 +84,21 @@ object Merge {
             .put("updatedAt", maxOf(L.optLong("updatedAt"), R.optLong("updatedAt")))
     }
 
-    fun same(a: JSONObject, b: JSONObject): Boolean =
-        flat(a) == flat(b) && (a.optJSONObject("stamps")?.toString() ?: "{}").let { sa ->
-            val sb = b.optJSONObject("stamps") ?: JSONObject()
-            val ja = JSONObject(sa)
-            ja.length() == sb.length() && ja.keys().asSequence().all { ja.optLong(it) == sb.optLong(it) }
-        }
+    /** 中身で比べる（キーの並び・書き方の違いは同じと見る。PC の sameSettings と同じ） */
+    private fun canon(v: Any?): String = when (v) {
+        is JSONObject -> v.keys().asSequence().sorted().joinToString(",", "{", "}") { JSONObject.quote(it) + ":" + canon(v.opt(it)) }
+        is JSONArray -> (0 until v.length()).joinToString(",", "[", "]") { canon(v.opt(it)) }
+        is String -> JSONObject.quote(v)
+        null, JSONObject.NULL -> "null"
+        is Number -> if (v.toDouble() == Math.floor(v.toDouble()) && !v.toDouble().isInfinite()) v.toLong().toString() else v.toString()
+        else -> v.toString()
+    }
+    private fun canonStr(s: String): String = try { canon(org.json.JSONTokener(s).nextValue()) } catch (e: Exception) { s }
+    fun same(a: JSONObject, b: JSONObject): Boolean {
+        val fa = flat(a); val fb = flat(b)
+        if (fa.keys != fb.keys || fa.any { (k, v) -> v != fb[k] && canonStr(v) != canonStr(fb[k] ?: "") }) return false
+        val sa = a.optJSONObject("stamps") ?: JSONObject(); val sb = b.optJSONObject("stamps") ?: JSONObject()
+        val keys = sa.keys().asSequence().toSet() + sb.keys().asSequence().toSet()
+        return keys.all { sa.optLong(it) == sb.optLong(it) }
+    }
 }
