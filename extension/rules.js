@@ -97,7 +97,8 @@ function mergeSession(a, b) {
     live: !!a.live && !!b.live,
     liveIds: inter(a.liveIds, b.liveIds),
     ex: inter(a.ex, b.ex),
-    cancelUntil: Math.min(a.cancelUntil || 0, b.cancelUntil || 0)
+    cancelUntil: Math.min(a.cancelUntil || 0, b.cancelUntil || 0),
+    by: a.by || b.by || ''
   };
 }
 const sameSession = (a, b) => JSON.stringify(normSession(a)) === JSON.stringify(normSession(b));

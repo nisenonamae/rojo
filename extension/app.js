@@ -279,6 +279,7 @@ function renderRing() {
   } else {
     paintDial();
     renderAdd();
+    renderCur();
     $('#tiles').innerHTML = openList().map(e => `<button class="tile" data-u="${esc(e)}">${fav(e, 1)}<span class="t">${esc(label(e))}</span></button>`).join('');
     $('#tiles').querySelectorAll('.tile').forEach(t => t.onclick = () => t.dataset.u.startsWith('app:') ? send({ type: 'launch', pkg: t.dataset.u.slice(4) }) : openUrl('https://' + t.dataset.u));
     renderWins();
@@ -306,6 +307,65 @@ function renderAdd() {
     if (r && !r.error) { st = r; skew = st.now - Date.now(); render(); }
   });
 }
+
+// 現在の制限：ふだんは閉じて名前だけ。タップで中身（時間・端末・配信・閉じているもの）
+let curOpen = false;
+const clk = t => { const d = new Date(t); return d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); };
+function curSessions() {
+  const n = Date.now() + skew;
+  return (st.sessions || []).filter(x => x.until > n && (x.devs || []).includes(st.device)).sort((a, b) => a.until - b.until);
+}
+function sessLists(x) {
+  const L = (x.lists || []).map(id => (st.blocklists || []).find(l => l.id === id && !l.deleted)).filter(Boolean);
+  return L.length ? L : [{ name: x.id.startsWith('plan:') ? 'スケジュール' : 'セッション', icon: x.id.startsWith('plan:') ? 'calendar' : 'lock', color: x.color || '#e0a83e' }];
+}
+const curChip = l => `<span class="curChip" style="background:${l.color}22;color:${l.color}">${ic(l.icon || 'list', 13)}${esc(l.name)}</span>`;
+function shelfChips(entries) {
+  const E = new Set(entries);
+  return st.shelves.filter(sh => sh.group !== '__deleted' && (sh.sites || []).some(e => E.has(e)))
+    .map(sh => { const g = GROUPS.find(x => x.id === sh.group) || GROUPS[0]; return `<span class="shc">${ic(g.icon, 13)}${esc(sh.name)}</span>`; }).join('');
+}
+function favRow(entries) {
+  const sites = entries.filter(e => !e.startsWith('app:'));
+  const apps = entries.filter(e => e.startsWith('app:')).length;
+  const MAX = 12;
+  let h = '';
+  if (sites.length) h += `<div class="favs">${sites.slice(0, MAX).map(e => fav(e)).join('')}${sites.length > MAX ? `<span style="font-size:11px;color:var(--mute)">+${sites.length - MAX}</span>` : ''}</div>`;
+  if (apps) h += `<div class="r">${ic('device-mobile', 15)}<span>アプリ ${apps}</span></div>`;
+  return h;
+}
+function renderCur() {
+  const box = $('#cur');
+  const S = st.locked ? curSessions() : [];
+  if (!S.length) { box.style.display = 'none'; return; }
+  box.style.display = '';
+  box.className = 'cur' + (curOpen ? ' op' : '');
+  const n = Date.now() + skew;
+  const allL = [...new Map(S.flatMap(sessLists).map(l => [l.name + l.color, l])).values()];
+  const one = x => {
+    const col = sessLists(x)[0].color;
+    const left = Math.max(0, Math.ceil((x.until - n) / 60e3));
+    const pct = Math.min(100, Math.max(0, (n - x.start) / Math.max(1, x.until - x.start) * 100));
+    const by = x.by === 'plan' ? 'calendar' : DEV_IC[x.by];
+    let h = `<div class="ss">`;
+    if (S.length > 1) h += `<div class="clc" style="display:flex;gap:5px;flex-wrap:wrap;margin-top:9px">${sessLists(x).map(curChip).join('')}</div>`;
+    h += `<div class="r">${ic('clock', 15)}<b>${clk(x.start)} → ${clk(x.until)}</b><span>あと${left}分</span></div>`;
+    h += `<div class="bar"><i style="width:${pct.toFixed(1)}%;background:${col}"></i></div>`;
+    h += `<div class="r">${ic('devices', 15)}<span style="display:flex;gap:6px">${DEVS.map(d => `<span style="display:flex;color:${(x.devs || []).includes(d) ? col : 'var(--line)'}">${ic(DEV_IC[d], 16)}</span>`).join('')}</span>`
+      + (by ? `<span style="margin-left:auto;display:flex;align-items:center;gap:4px;font-size:11px">始めた${ic(by, 14)}</span>` : '') + `</div>`;
+    h += `<div class="r">${ic(x.live ? 'broadcast' : 'broadcast-off', 15)}<span style="color:${x.live ? '#7fd3a6' : 'var(--red)'}">${x.live ? '配信OK' : '配信だめ'}</span></div>`;
+    if (x.mode === 'allow') {
+      const A = x.allow || [];
+      h += `<div class="sub">これだけ開ける</div><div>${shelfChips(A)}</div>${favRow(A)}`;
+    }
+    const B = x.block || [];
+    if (B.length) h += `<div class="sub">閉じているもの</div><div>${shelfChips(B)}</div>${favRow(B)}`;
+    return h + '</div>';
+  };
+  box.innerHTML = `<div class="hd">${ic('lock', 16)}<span>現在の制限</span><span class="clc">${allL.map(curChip).join('')}</span><span class="chev">${ic('chevron-down', 18)}</span></div>`
+    + `<div class="det"><div>${S.map(one).join('')}</div></div>`;
+}
+$('#cur').onclick = () => { curOpen = !curOpen; $('#cur').classList.toggle('op', curOpen); };
 
 function renderCancel() {
   const b = $('#cancel');
@@ -689,4 +749,4 @@ setInterval(() => refresh(), 60000);
 pullPeers();
 setInterval(() => { if (document.visibilityState === 'visible') pullPeers(); }, 60000);   // ほかの端末の様子は、見えているときだけ1分ごと
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullPeers(); });
-setInterval(() => { if (st) renderTop(); }, 15000);   // 輪の減り
+setInterval(() => { if (st) { renderTop(); if (st.locked) renderCur(); } }, 15000);   // 輪の減り

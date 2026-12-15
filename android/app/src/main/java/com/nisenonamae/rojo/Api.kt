@@ -53,7 +53,7 @@ object Api {
                 val r = Sessions.rules(lists, o)
                 val liveIds = JSONArray(); Rules.list(o.optJSONArray("live")).filter { it.optBoolean("ok") }.forEach { liveIds.put(it.optString("id")) }
                 r.put("id", java.lang.Long.toString(System.currentTimeMillis(), 36) + (1000..9999).random())
-                    .put("devs", JSONArray(devs)).put("until", Lock.now(s) + minutes * 60_000L)
+                    .put("by", "phone").put("devs", JSONArray(devs)).put("until", Lock.now(s) + minutes * 60_000L)
                     .put("live", m.optBoolean("live", false)).put("liveIds", liveIds).put("ex", o.optJSONArray("exceptions") ?: JSONArray())
                 val err = Sessions.add(ctx, r, fromShared = false)
                 val used = s.listUsed; for (id in lists) used.put(id, System.currentTimeMillis()); s.listUsed = used

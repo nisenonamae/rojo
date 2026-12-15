@@ -520,7 +520,8 @@ function cleanSession(x, s) {
     block: arr(x.block), allow: arr(x.allow), lists: arr(x.lists).slice(0, 50),
     color: /^#[0-9a-f]{6}$/i.test(x.color || '') ? x.color : '#e0a83e',
     live: x.live === true, liveIds: arr(x.liveIds), ex: arr(x.ex),
-    cancelUntil: Number(x.cancelUntil) || 0
+    cancelUntil: Number(x.cancelUntil) || 0,
+    by: DEVS.includes(x.by) ? x.by : (String(x.id || '').startsWith('plan:') ? 'plan' : '')   // どこで始めたか
   };
 }
 async function addSession(raw, fromShared) {
@@ -874,7 +875,7 @@ async function handle(m, sender, later) {
         if (!lists.length || !devs.length) return { ...view(s), err: 'pick' };
         const r = sessionRules(lists, s);
         await addSession({
-          id: newId(), devs, until: nowOf(s) + minutes * 60e3, ...r,
+          id: newId(), by: DEV, devs, until: nowOf(s) + minutes * 60e3, ...r,
           live: m.live === true, liveIds: (s.live || []).filter(x => x.ok).map(x => x.id),
           ex: (s.exceptions || []).slice()
         });

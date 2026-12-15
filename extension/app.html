@@ -155,6 +155,25 @@
   .cdown.show { display: flex; }
   @media (min-aspect-ratio: 4/3) { .wt { flex-direction: row; } .wp { flex: 1; aspect-ratio: auto; height: 100%; } .wc { flex: 0 0 340px; } }
   .addb { display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 14px; border-radius: 999px; border: 1.5px solid var(--line); background: var(--wall); color: var(--dim); font: inherit; font-size: 15px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .cur { background: var(--wall); border-radius: 14px; padding: 11px 14px; margin: 0 0 14px; cursor: pointer; }
+  .cur .hd { display: flex; align-items: center; gap: 8px; color: #c9c4b8; font-size: 14px; }
+  .cur .hd .clc { display: flex; gap: 5px; flex-wrap: wrap; min-width: 0; }
+  .cur .chev { margin-left: auto; color: var(--mute); display: flex; transition: transform .3s; flex: none; }
+  .cur.op .chev { transform: rotate(180deg); }
+  .cur .det { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .35s ease; }
+  .cur.op .det { grid-template-rows: 1fr; }
+  .cur .det > div { overflow: hidden; }
+  .cur .ss { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 2px; }
+  .cur .r { display: flex; align-items: center; gap: 8px; margin-top: 9px; color: var(--dim); font-size: 13px; }
+  .cur .r b { font-weight: 400; color: var(--text); font-variant-numeric: tabular-nums; }
+  .cur .bar { height: 4px; border-radius: 2px; background: var(--wall2); margin-top: 8px; overflow: hidden; }
+  .cur .bar i { display: block; height: 100%; }
+  .cur .sub { font-size: 11px; color: var(--mute); margin: 10px 0 2px; }
+  .curChip { display: inline-flex; align-items: center; gap: 4px; border-radius: 10px; padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+  .shc { display: inline-flex; align-items: center; gap: 4px; background: var(--wall2); border-radius: 10px; padding: 3px 8px; margin: 4px 4px 0 0; font-size: 12px; color: #cfd5df; }
+  .cur .favs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 6px; }
+  .cur .favs .fav { width: 22px; height: 22px; font-size: 11px; }
+  .cur .favs .fav img { width: 16px; height: 16px; }
   .addb.arm { border-color: var(--gold); color: var(--gold2); background: #2a2210; }
   .go { position: relative; width: 100%; height: 58px; margin-top: 4px; border-radius: 16px; border: 1.5px solid #8a6a2a; background: var(--wall); color: var(--gold2); font: inherit; font-size: 20px; overflow: hidden; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
   .go .gofill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--gold); }
@@ -233,6 +252,7 @@
       <div id="inlock" style="display:none">
         <div class="center" id="addt" style="margin:0 0 14px;gap:8px"></div>
         <button class="rw" id="cancel" style="display:none;margin:0 0 14px;border-color:#e06a5a;color:#f0a99f"></button>
+        <div class="cur" id="cur"></div>
         <form class="pill" id="q"><span id="qi"></span><input id="qv" autocomplete="off" spellcheck="false"></form>
         <div class="tiles" id="tiles"></div>
         <div class="wins" id="wins"></div>

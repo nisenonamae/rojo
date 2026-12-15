@@ -58,6 +58,7 @@ object Sessions {
             .put("live", a.optBoolean("live") && b.optBoolean("live"))
             .put("liveIds", arr(inter("liveIds"))).put("ex", arr(inter("ex")))
             .put("cancelUntil", minOf(a.optLong("cancelUntil"), b.optLong("cancelUntil")))
+            .put("by", a.optString("by").ifEmpty { b.optString("by") })
     }
     fun same(a: JSONObject, b: JSONObject): Boolean {
         fun n(x: JSONObject) = listOf(x.optLong("until").toString(), x.optString("mode"), x.optBoolean("live").toString(),
@@ -90,6 +91,7 @@ object Sessions {
             .put("color", if (Regex("^#[0-9a-fA-F]{6}$").matches(col)) col else "#e0a83e")
             .put("live", x.optBoolean("live")).put("liveIds", a("liveIds")).put("ex", a("ex"))
             .put("cancelUntil", x.optLong("cancelUntil"))
+            .put("by", x.optString("by").let { if (it in DEVS) it else if (x.optString("id").startsWith("plan:")) "plan" else "" })   // どこで始めたか
     }
 
     /** セッションを足す・合わせる。うまくいかなかった理由を返す（null なら成功か、変わらなかった） */
