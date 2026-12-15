@@ -125,12 +125,23 @@ async function pullShared() {
 // 籠城が変わったときと、30分ごと（起きていることの知らせ）。GitHub ではなく合図と同じ通り道（ntfy）
 const STATUS = SIGNAL + '-st';
 let lastSt = '', lastStAt = 0;
+// ほかの端末の画面に「現在の制限」を出すための、セッションの要約（ntfy の1通に収まる大きさまで）
+function briefSessions(list) {
+  const out = list.map(x => {
+    const sites = (x.block || []).filter(e => !String(e).startsWith('app:'));
+    return { id: x.id, l: x.lists || [], d: x.devs || [], by: x.by || '', s: x.start || 0, u: x.until, lv: !!x.live, m: x.mode, c: x.color || '',
+      b: sites, na: (x.block || []).length - sites.length, a: (x.allow || []).slice(0, 60) };
+  });
+  for (let cut = 40; JSON.stringify(out).length > 3000 && cut >= 0; cut -= 10) out.forEach(x => { x.b = x.b.slice(0, cut); x.a = x.a.slice(0, cut); });
+  return out;
+}
 async function report(force) {
   const st = await core({ type: 'b:get' });
   if (!st || !st.device) return;
   const L = st.lock || {};
   const o = { dev: st.device, locked: !!st.locked, until: st.locked ? L.until : 0, start: st.locked ? L.start : 0, color: L.color || '', live: !!L.live, at: Date.now() };
-  const key = [o.locked, o.until, o.color].join('|');
+  o.ss = briefSessions(st.sessions || []);
+  const key = [o.locked, o.until, o.color, JSON.stringify(o.ss)].join('|');
   if (!force && key === lastSt && Date.now() - lastStAt < 30 * 60e3) return;
   lastSt = key; lastStAt = Date.now();
   fetch(STATUS, { method: 'POST', body: JSON.stringify(o) }).catch(() => { lastSt = ''; });

@@ -108,7 +108,7 @@ async function pullPeers() {
       try { const m = JSON.parse(l); const o = JSON.parse(m.message); if (DEVS.includes(o.dev) && (!next[o.dev] || o.at > next[o.dev].at)) next[o.dev] = o; } catch (e) {}
     });
     peers = next;
-    if (st) renderTop();
+    if (st) { renderTop(); renderCur(); }
   } catch (e) {}
 }
 function devState(d) {
@@ -260,6 +260,7 @@ function renderRing() {
   $('#num').setAttribute('font-size', L ? 40 : 46);
   if (!L) {
     renderPick();                                  // ブロックリストとデバイスを選ぶ（lists.js）
+    renderCur();                                   // ほかの端末の制限
     const lb = $('#livebtn');                      // 籠城中に配信を見てよいか（籠城中もOKにした人だけ）
     lb.className = 'livebtn' + (liveSel ? ' on' : '');
     lb.innerHTML = ic(liveSel ? 'broadcast' : 'broadcast-off', 22);
@@ -312,8 +313,21 @@ function renderAdd() {
 let curOpen = false;
 const clk = t => { const d = new Date(t); return d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); };
 function curSessions() {
+  // この端末のセッション＋ほかの端末が知らせてきたセッション（同じものは1つにまとめる。この端末のものを優先）
   const n = Date.now() + skew;
-  return (st.sessions || []).filter(x => x.until > n && (x.devs || []).includes(st.device)).sort((a, b) => a.until - b.until);
+  const map = new Map();
+  for (const x of st.sessions || []) if (x.until > n) map.set(x.id, { ...x, na: (x.block || []).filter(e => String(e).startsWith('app:')).length, block: (x.block || []).filter(e => !String(e).startsWith('app:')) });
+  for (const d of DEVS) {
+    if (d === st.device || !peers[d] || !Array.isArray(peers[d].ss)) continue;
+    for (const y of peers[d].ss) {
+      if (!y || !y.id || !(y.u > n)) continue;
+      const x = { id: y.id, lists: y.l || [], devs: y.d || [], by: y.by || '', start: y.s || 0, until: y.u, live: !!y.lv, mode: y.m, color: y.c, block: y.b || [], na: y.na || 0, allow: y.a || [] };
+      const old = map.get(x.id);
+      if (!old) map.set(x.id, x);
+      else if (!(st.sessions || []).some(z => z.id === x.id) && x.until > old.until) map.set(x.id, x);
+    }
+  }
+  return [...map.values()].sort((a, b) => a.until - b.until);
 }
 function sessLists(x) {
   const L = (x.lists || []).map(id => (st.blocklists || []).find(l => l.id === id && !l.deleted)).filter(Boolean);
@@ -325,9 +339,9 @@ function shelfChips(entries) {
   return st.shelves.filter(sh => sh.group !== '__deleted' && (sh.sites || []).some(e => E.has(e)))
     .map(sh => { const g = GROUPS.find(x => x.id === sh.group) || GROUPS[0]; return `<span class="shc">${ic(g.icon, 13)}${esc(sh.name)}</span>`; }).join('');
 }
-function favRow(entries) {
+function favRow(entries, na = 0) {
   const sites = entries.filter(e => !e.startsWith('app:'));
-  const apps = entries.filter(e => e.startsWith('app:')).length;
+  const apps = entries.filter(e => e.startsWith('app:')).length + na;
   const MAX = 12;
   let h = '';
   if (sites.length) h += `<div class="favs">${sites.slice(0, MAX).map(e => fav(e)).join('')}${sites.length > MAX ? `<span style="font-size:11px;color:var(--mute)">+${sites.length - MAX}</span>` : ''}</div>`;
@@ -335,8 +349,9 @@ function favRow(entries) {
   return h;
 }
 function renderCur() {
-  const box = $('#cur');
-  const S = st.locked ? curSessions() : [];
+  const box = $(st.locked ? '#cur' : '#cur2');
+  $(st.locked ? '#cur2' : '#cur').style.display = 'none';
+  const S = curSessions();
   if (!S.length) { box.style.display = 'none'; return; }
   box.style.display = '';
   box.className = 'cur' + (curOpen ? ' op' : '');
@@ -359,13 +374,13 @@ function renderCur() {
       h += `<div class="sub">これだけ開ける</div><div>${shelfChips(A)}</div>${favRow(A)}`;
     }
     const B = x.block || [];
-    if (B.length) h += `<div class="sub">閉じているもの</div><div>${shelfChips(B)}</div>${favRow(B)}`;
+    if (B.length || x.na) h += `<div class="sub">閉じているもの</div><div>${shelfChips(B)}</div>${favRow(B, x.na)}`;
     return h + '</div>';
   };
   box.innerHTML = `<div class="hd">${ic('lock', 16)}<span>現在の制限</span><span class="clc">${allL.map(curChip).join('')}</span><span class="chev">${ic('chevron-down', 18)}</span></div>`
     + `<div class="det"><div>${S.map(one).join('')}</div></div>`;
 }
-$('#cur').onclick = () => { curOpen = !curOpen; $('#cur').classList.toggle('op', curOpen); };
+['#cur', '#cur2'].forEach(id => $(id).onclick = () => { curOpen = !curOpen; $(id).classList.toggle('op', curOpen); });
 
 function renderCancel() {
   const b = $('#cancel');
@@ -749,4 +764,4 @@ setInterval(() => refresh(), 60000);
 pullPeers();
 setInterval(() => { if (document.visibilityState === 'visible') pullPeers(); }, 60000);   // ほかの端末の様子は、見えているときだけ1分ごと
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullPeers(); });
-setInterval(() => { if (st) { renderTop(); if (st.locked) renderCur(); } }, 15000);   // 輪の減り
+setInterval(() => { if (st) { renderTop(); renderCur(); } }, 15000);   // 輪の減り
