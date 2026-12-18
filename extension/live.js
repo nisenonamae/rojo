@@ -169,6 +169,7 @@ async function openWatch(x) {
       <div class="wtool">
         <button class="ib ${othersOn ? 'on' : ''}" id="wothers" aria-label="ほかの配信者">${ic('users', 18)}<span class="wnew" id="wnew"></span></button>
         ${ANDROID || POPOUT ? '' : `<button class="ib" id="wpop" aria-label="別の窓で見る">${ic('app-window', 18)}</button>`}
+        ${ANDROID && window.RojoA && RojoA.enterPip ? `<button class="ib" id="wpip" aria-label="小窓">${ic('picture-in-picture', 18)}</button>` : ''}
         <button class="ib" id="wfull" aria-label="全画面">${ic(isFull() ? 'arrows-minimize' : 'arrows-maximize', 18)}</button>
         <button class="ib" id="wback" aria-label="戻る">${ic('x', 18)}</button>
       </div>
@@ -179,6 +180,7 @@ async function openWatch(x) {
   </div>`;
   window.scrollTo(0, 0);
   $('#wback').onclick = () => POPOUT ? closeWindow() : closeWatch();
+  if ($('#wpip')) $('#wpip').onclick = () => { if (window.RojoA && RojoA.enterPip) RojoA.enterPip(); };   // スマホ：自分で小窓に
   $('#wfull').onclick = toggleFull;
   const wp = $('#wpop');
   if (wp) wp.onclick = () => { send({ type: 'popout', watch: x.id }); closeWatch(); };   // 別の窓（タブやアドレスの帯がない窓）で見る

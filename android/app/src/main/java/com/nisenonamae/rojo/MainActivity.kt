@@ -67,7 +67,7 @@ class MainActivity : Activity() {
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View, cb: CustomViewCallback) {
                 if (full != null) { cb.onCustomViewHidden(); return }
-                full = view; fullCb = cb
+                full = view; fullCb = cb; updatePip()
                 root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 @Suppress("DEPRECATION")
@@ -135,7 +135,7 @@ class MainActivity : Activity() {
 
     private fun exitFull() {
         val v = full ?: return
-        root.removeView(v); full = null
+        root.removeView(v); full = null; updatePip()
         fullCb?.onCustomViewHidden(); fullCb = null
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         @Suppress("DEPRECATION")
@@ -153,13 +153,23 @@ class MainActivity : Activity() {
     }
 
     /** 見ている画面で離れたら小窓（ピクチャー・イン・ピクチャー）に。映像だけを出す */
+    // 小窓の形。Android 12 からは「ホームに戻ったときだけ」システムが小窓にする（「□」で画面分割を選ぶときは小窓にしない）
+    private fun pipParams(): android.app.PictureInPictureParams {
+        val b = android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(if (pipChat) android.util.Rational(1, 1) else android.util.Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(watching && full == null).setSeamlessResizeEnabled(false)
+        return b.build()
+    }
+    private fun updatePip() {
+        if (Build.VERSION.SDK_INT < 26) return
+        runOnUiThread { try { setPictureInPictureParams(pipParams()) } catch (e: Exception) {} }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!watching || full != null || Build.VERSION.SDK_INT < 26) return
-        try {
-            val r = if (pipChat) android.util.Rational(1, 1) else android.util.Rational(16, 9)
-            enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(r).build())
-        } catch (e: Exception) {}
+        // Android 11 まで：離れたら小窓に（12 からは上の自動のしくみに任せる）
+        if (!watching || full != null || Build.VERSION.SDK_INT < 26 || Build.VERSION.SDK_INT >= 31) return
+        try { enterPictureInPictureMode(pipParams()) } catch (e: Exception) {}
     }
 
     override fun onPictureInPictureModeChanged(inPip: Boolean, cfg: android.content.res.Configuration) {
@@ -187,11 +197,18 @@ class MainActivity : Activity() {
         /** 画面からの頼みを裏で処理して、終わったら __rojo(id, 結果) で返す */
         /** 見ている画面を開いた／閉じた（離れたときに小窓にするかどうか） */
         @JavascriptInterface
-        fun setWatching(on: Boolean) { watching = on }
+        fun setWatching(on: Boolean) { watching = on; updatePip() }
+
+        /** 見る画面の「小窓」ボタン */
+        @JavascriptInterface
+        fun enterPip() {
+            if (Build.VERSION.SDK_INT < 26) return
+            runOnUiThread { if (watching) try { enterPictureInPictureMode(pipParams()) } catch (e: Exception) {} }
+        }
 
         /** 小窓に最新のコメントも出すか（Twitch の自前のチャットのとき） */
         @JavascriptInterface
-        fun setPipChat(on: Boolean) { pipChat = on }
+        fun setPipChat(on: Boolean) { pipChat = on; updatePip() }
 
         @JavascriptInterface
         fun callAsync(id: Int, json: String) {

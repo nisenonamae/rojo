@@ -569,12 +569,14 @@ function ytOpen(x, ctx) {
     <div class="wp"><iframe id="ytp" src="${src}" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe><div class="ytend" id="ytend"></div></div>
     <div class="wc"><div class="wtool">
       ${start ? `<button class="ib" id="ytfrom0" aria-label="最初から" style="margin-right:auto;font-size:12px;gap:4px;display:flex;align-items:center;padding:0 8px">${ic('player-skip-forward', 15)}${Math.floor(start / 60)}分から・最初から</button>` : ''}
+      ${ANDROID && window.RojoA && RojoA.enterPip ? `<button class="ib" id="ytpip" aria-label="小窓">${ic('picture-in-picture', 18)}</button>` : ''}
       <button class="ib${ytInLater(x.v) ? ' on' : ''}" id="ytwl" aria-label="あとで見る">${ic(ytInLater(x.v) ? 'bookmark-filled' : 'bookmark', 18)}</button>
       <button class="ib" id="ytwx" aria-label="戻る">${ic('x', 18)}</button></div>
       <div class="ytsc" id="ytsc"><div class="ytwt">${esc(x.t || '')}</div><div class="ytwc" id="ytwc">${esc(x.cn || '')}</div><div id="ytinfo">${ytMsg('読んでいます…')}</div></div>
     </div></div>`;
   window.scrollTo(0, 0);
   $('#ytwx').onclick = ytClose;
+  if ($('#ytpip')) $('#ytpip').onclick = () => { if (window.RojoA && RojoA.enterPip) RojoA.enterPip(); };
   $('#ytwl').onclick = () => { ytToggleLater(ytNow); $('#ytwl').innerHTML = ic(ytInLater(x.v) ? 'bookmark-filled' : 'bookmark', 18); $('#ytwl').classList.toggle('on', ytInLater(x.v)); };
   const f0 = $('#ytfrom0');
   if (f0) f0.onclick = () => { ytCmd('seekTo', [0, true]); f0.remove(); };
