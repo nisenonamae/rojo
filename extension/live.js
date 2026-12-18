@@ -158,6 +158,7 @@ async function openWatch(x) {
   watching = x;
   document.body.classList.add('watching');
   if (window.RojoA && RojoA.setWatching) RojoA.setWatching(true);      // スマホ：離れたら小窓に
+  if (window.RojoA && RojoA.setPipChat) RojoA.setPipChat(x.p === 'twitch');   // Twitch は小窓に最新のコメントも
   const box = $('#s4');
   const yc = x.p === 'youtube' ? chatUrl(x) : '';
   // 見る画面は「配信」と「チャット」だけ。閉じるボタンはチャットの右上に小さく（映像には何も重ねない）

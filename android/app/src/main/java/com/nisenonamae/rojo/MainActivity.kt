@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private var full: View? = null
     private var fullCb: WebChromeClient.CustomViewCallback? = null
     @Volatile private var watching = false          // 配信・YouTube を見ている画面か（離れたら小窓にする）
+    @Volatile private var pipChat = false           // 小窓に最新のコメントも出す（正方形の小窓）
     private var pipEndedAt = 0L
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
@@ -128,6 +129,8 @@ class MainActivity : Activity() {
         Lock.exec.execute { Revive.ensureGuard(this) }
         if (Signal.uiStamp > loadedAt && !fellBack) { loadedAt = System.currentTimeMillis(); web.reload() }   // 画面を読み直す合図が来ていた
         else js("window.refresh && refresh()")
+        // 小窓から戻ったのに小窓の形のまま、を防ぐ（画面分割をやめて開き直したときなど）
+        if (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode) js("window.pipMode && pipMode(false)")
     }
 
     private fun exitFull() {
@@ -154,7 +157,8 @@ class MainActivity : Activity() {
         super.onUserLeaveHint()
         if (!watching || full != null || Build.VERSION.SDK_INT < 26) return
         try {
-            enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build())
+            val r = if (pipChat) android.util.Rational(1, 1) else android.util.Rational(16, 9)
+            enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(r).build())
         } catch (e: Exception) {}
     }
 
@@ -184,6 +188,10 @@ class MainActivity : Activity() {
         /** 見ている画面を開いた／閉じた（離れたときに小窓にするかどうか） */
         @JavascriptInterface
         fun setWatching(on: Boolean) { watching = on }
+
+        /** 小窓に最新のコメントも出すか（Twitch の自前のチャットのとき） */
+        @JavascriptInterface
+        fun setPipChat(on: Boolean) { pipChat = on }
 
         @JavascriptInterface
         fun callAsync(id: Int, json: String) {

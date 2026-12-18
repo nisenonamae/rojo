@@ -562,6 +562,7 @@ function ytOpen(x, ctx) {
   ytT = start; ytD = (p && p[1]) || 0; ytHeard = false;
   document.body.classList.add('watching');
   if (window.RojoA && RojoA.setWatching) RojoA.setWatching(true);
+  if (window.RojoA && RojoA.setPipChat) RojoA.setPipChat(false);      // YouTube の小窓は映像だけ
   const origin = encodeURIComponent(location.origin);
   const src = `https://www.youtube.com/embed/${x.v}?autoplay=1&rel=0&enablejsapi=1&playsinline=1&iv_load_policy=3&origin=${origin}${start ? '&start=' + start : ''}`;
   ytBox().innerHTML = `<div class="wt ytw">
@@ -720,7 +721,25 @@ async function ytLoadComments(v, first) {
 }
 
 // ---- スマホの小窓・戻る ----
-window.pipMode = on => document.body.classList.toggle('pip', !!on);
+window.pipMode = on => {
+  const c = document.getElementById('chat');               // Twitch の自前のチャット
+  document.body.classList.toggle('pip', !!on);
+  document.body.classList.toggle('pipchat', !!on && !!c);
+  if (c) requestAnimationFrame(() => { c.scrollTop = c.scrollHeight; });
+};
+// 窓の大きさが変わっても（画面分割・小窓）、いちばん下を見ていたチャットはいちばん下のまま
+let ytChatBottom = true;
+document.addEventListener('scroll', e => {
+  const c = e.target;
+  if (c && c.id === 'chat') ytChatBottom = c.scrollHeight - c.scrollTop - c.clientHeight < 60;
+}, true);
+if (window.ResizeObserver) new ResizeObserver(() => {
+  const c = document.getElementById('chat');
+  if (!c || !ytChatBottom) return;
+  c.scrollTop = c.scrollHeight;
+  const d = document.getElementById('cdown');
+  if (d) d.classList.remove('show');
+}).observe(document.documentElement);
 window.pipClosed = () => { if (ytNow) ytClose(); else if (typeof watching !== 'undefined' && watching) closeWatch(); };
 {
   const back = window.liveBack;

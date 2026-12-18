@@ -154,6 +154,18 @@
   .cdown { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%) rotate(-90deg); width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--gold); color: #1a1204; display: none; align-items: center; justify-content: center; cursor: pointer; }
   .cdown.show { display: flex; }
   @media (min-aspect-ratio: 4/3) { .wt { flex-direction: row; } .wp { flex: 1; aspect-ratio: auto; height: 100%; } .wc { flex: 0 0 340px; } }
+  /* 見る画面は窓の大きさにぴったり（画面分割をやめたあとも大きさがずれない） */
+  body.watching .wt { position: fixed; inset: 0; height: auto; }
+  /* スマホの画面分割（低くてほぼ正方形の窓）：映像を左、コメントを右 */
+  @media (max-height: 560px) and (min-aspect-ratio: 4/5) and (max-aspect-ratio: 4/3) {
+    .wt { flex-direction: row; }
+    .wp { flex: 0 0 56%; aspect-ratio: auto; height: 100%; }
+    .wc { flex: 1; min-width: 0; }
+    .wtool { padding: 2px 4px 0; }
+    .others .oc, .others .oc .ot { width: 84px; }
+    .others .oc .ot { height: 47px; }
+    .chat { font-size: 13px; padding: 4px 8px; }
+  }
   /* YouTube */
   .ytseg { display: flex; gap: 6px; margin: 4px 0 10px; }
   .ytseg button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 0 6px; border: 0; border-radius: 12px; background: none; color: var(--mute); font: inherit; font-size: 12px; cursor: pointer; }
@@ -236,10 +248,16 @@
   .ytcmh b { font-weight: 500; color: var(--dim); }
   .ytend { position: absolute; inset: 0; background: var(--bg); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--dim); }
   .ytend.on { display: flex; }
-  /* スマホの小窓：映像だけ */
-  body.pip .wc { display: none; }
+  /* スマホの小窓：ふつうは映像だけ。Twitch はその下に最新のコメント */
   body.pip .wt { flex-direction: column; }
-  body.pip .wp { height: 100vh; aspect-ratio: auto; }
+  body.pip:not(.pipchat) .wc { display: none; }
+  body.pip:not(.pipchat) .wp { flex: 1; width: 100%; height: 100%; aspect-ratio: auto; }
+  body.pip.pipchat .wp { flex: none; width: 100%; height: auto; aspect-ratio: 16/9; }
+  body.pip.pipchat .wc { flex: 1; }
+  body.pip.pipchat .wtool, body.pip.pipchat .others, body.pip.pipchat .peek, body.pip.pipchat .cdown { display: none !important; }
+  body.pip.pipchat .chat { font-size: 11px; line-height: 1.4; padding: 1px 6px; overflow: hidden; }
+  body.pip.pipchat .chat > div { padding: 0; }
+  body.pip.pipchat .chat .em { height: 15px; margin: -2px 1px; }
   .addb { display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 14px; border-radius: 999px; border: 1.5px solid var(--line); background: var(--wall); color: var(--dim); font: inherit; font-size: 15px; cursor: pointer; font-variant-numeric: tabular-nums; }
   .cur { background: var(--wall); border-radius: 14px; padding: 11px 14px; margin: 0 0 14px; cursor: pointer; }
   .cur .hd { display: flex; align-items: center; gap: 8px; color: #c9c4b8; font-size: 14px; }
